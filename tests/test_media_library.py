@@ -1,6 +1,7 @@
 """무료 미디어 후보 선별, 출처 기록, 중복 방지 테스트."""
 import asyncio
 import json
+from dataclasses import replace
 
 import pytest
 
@@ -241,6 +242,109 @@ def test_required_exact_media_skips_unrelated_wikimedia_candidate(tmp_path, monk
             tmp_path / "required-exact",
             set(),
         )
+
+
+def test_strict_opening_skips_lunar_crater_even_for_exact_query(tmp_path, monkeypatch):
+    lunar = replace(
+        candidate(16090235, 1080, 1920),
+        source_url="https://www.pexels.com/video/lunar-surface-crater-16090235/",
+        description="Lunar surface crater",
+    )
+    actual = replace(
+        candidate(215, 720, 1280),
+        source_url="https://www.pexels.com/video/patomskiy-crater-in-siberia-215/",
+        description="Patomskiy crater in Siberia",
+    )
+    monkeypatch.setattr(media_library, "_wikimedia_image_candidates", lambda _: [])
+    monkeypatch.setattr(media_library, "_pexels_video_candidates", lambda _: [lunar, actual])
+    monkeypatch.setattr(media_library, "_download_candidate", lambda item, path: path.write_bytes(item.media_id.encode()))
+    monkeypatch.setattr(media_library, "_is_usable_download", lambda path: True)
+    used = set()
+
+    result, metadata = asyncio.run(media_library.fetch_story_media(
+        ["exact: Patomskiy crater", "crater"], tmp_path / "intro", used,
+        opening_identity={"exact_queries": ["exact: Patomskiy crater", "exact: crater"]},
+    ))
+
+    assert result.read_bytes() == b"215"
+    assert metadata["opening_evidence"] == "stock_subject"
+    assert used == {"pexels_video:215"}
+
+
+def test_strict_exact_search_skips_a_sign_named_for_the_crater(tmp_path, monkeypatch):
+    def commons(name, width, height):
+        return replace(
+            candidate(f"File:{name}.jpg", width, height, provider="wikimedia_image", media_type="image"),
+            source_url=f"https://commons.wikimedia.org/wiki/File:{name.replace(' ', '_')}.jpg",
+            description="Patomskiy crater",
+            license="CC BY-SA 4.0",
+        )
+
+    sign = commons("Patomskiy crater direction sign", 1080, 1920)
+    crater = commons("Patomskiy crater aerial view", 1280, 720)
+    monkeypatch.setattr(media_library, "_wikimedia_image_candidates", lambda _: [sign, crater])
+    monkeypatch.setattr(media_library, "_download_candidate", lambda item, path: path.write_bytes(item.media_id.encode()))
+    monkeypatch.setattr(media_library, "_is_usable_download", lambda path: True)
+
+    result, metadata = media_library.fetch_required_exact_media(
+        {"exact_queries": ["exact: Patomskiy crater"]}, tmp_path / "intro", set(),
+        verify_opening=True,
+    )
+
+    assert result.read_bytes() == b"File:Patomskiy crater aerial view.jpg"
+    assert metadata["opening_evidence"] == "wikimedia_exact"
+
+
+@pytest.mark.parametrize(
+    ("source_url", "description", "expected"),
+    [
+        ("https://www.pexels.com/video/airport-escalator-step-grooves-42/", "Escalator step grooves", "stock_subject"),
+        ("https://www.pexels.com/video/airport-escalator-step-grooves-42/", "An animation of the grooves", None),
+        ("https://www.pexels.com/video/escalator-in-a-mall-42/", "An escalator", None),
+        ("https://www.pexels.com/video/train-platform-42/", "Train platform near the escalator step grooves exhibit", None),
+        ("https://www.pexels.com/video/escalator-step-grooves-direction-sign-42/", "Escalator step grooves direction sign", None),
+        ("https://www.pexels.com.evil.example/video/escalator-step-grooves-42/", "Escalator step grooves", None),
+    ],
+)
+def test_opening_stock_requires_independent_multiword_subject_evidence(source_url, description, expected):
+    source = {
+        "provider": "pexels_video", "media_id": "42", "source_url": source_url,
+        "subject_evidence": description, "keyword": "escalator step grooves",
+    }
+    assert media_library.opening_source_evidence(
+        {"exact_queries": ["exact: escalator step grooves", "exact: escalator"]}, source,
+    ) == expected
+
+
+def test_curated_media_counts_as_exact_only_with_verified_provenance():
+    source = {
+        "provider": "curated_reserve", "media_id": "delicate-arch/first.jpg",
+        "source_url": "https://www.nps.gov/arch/planyourvisit/delicate-arch.htm",
+        "license": "Public domain", "exact_match": True, "verified_subject": True,
+        "keyword": "Delicate Arch", "subject_evidence": "Delicate Arch",
+    }
+    assert media_library.exact_source_matches(source)
+    assert not media_library.exact_source_matches({**source, "verified_subject": False})
+
+
+@pytest.mark.parametrize(
+    ("anchor", "filename", "license_name", "expected"),
+    [
+        ("Richat Structure", "Richat Structure aerial.jpg", "CC BY-SA 4.0", "wikimedia_exact"),
+        ("Richat Structure", "Richat Structure aerial.jpg", "CC BY-NC 4.0", None),
+        ("Patomskiy crater", "Meteor Crater, Arizona.jpg", "CC BY-SA 4.0", None),
+        ("Patomskiy crater", "Village near Patomskiy crater.jpg", "CC BY-SA 4.0", None),
+        ("crater", "Lunar crater.jpg", "CC BY-SA 4.0", None),
+        ("Stonehenge", "Stonehenge aerial.jpg", "CC BY-SA 4.0", "wikimedia_exact"),
+    ],
+)
+def test_commons_opening_evidence_needs_direct_subject_and_reusable_license(anchor, filename, license_name, expected):
+    source = {
+        "provider": "wikimedia_image", "media_id": f"File:{filename}",
+        "source_url": f"https://commons.wikimedia.org/wiki/File:{filename.replace(' ', '_')}",
+        "license": license_name,
+    }
+    assert media_library.opening_source_evidence({"exact_queries": [f"exact: {anchor}"]}, source) == expected
 
 
 def test_wikimedia_download_sends_identifying_user_agent(tmp_path, monkeypatch):

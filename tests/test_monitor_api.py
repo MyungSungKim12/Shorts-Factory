@@ -237,6 +237,10 @@ def test_performance_summary_returns_dashboard_ready_snapshot(tmp_path, monkeypa
         ],
         "warnings": ["일부 영상은 공개 통계만 수집되어 시청 유지 지표가 비어 있습니다."],
         "collection": {"status": "success", "videos_seen": 12, "errors": []},
+        "age_windows": {
+            "stayed_to_watch": {"available": False, "value": None},
+            "windows": {"48h": {"sample_videos": 3, "median_engaged_views": 600}},
+        },
     }
     reports = tmp_path / "reports"
     reports.mkdir()
@@ -264,6 +268,7 @@ def test_performance_summary_returns_dashboard_ready_snapshot(tmp_path, monkeypa
         }
     ]
     assert payload["collection"]["status"] == "success"
+    assert payload["age_windows"] == report["age_windows"]
 
 
 def test_performance_summary_missing_report_is_empty(tmp_path, monkeypatch):
@@ -279,9 +284,23 @@ def test_performance_summary_missing_report_is_empty(tmp_path, monkeypatch):
         "top_videos": [],
         "longform_candidates": [],
         "watch_items": [],
+        "age_windows": {},
         "warnings": [],
         "collection": {},
     }
+
+
+def test_performance_summary_handles_reports_written_before_age_windows(tmp_path, monkeypatch):
+    reports = tmp_path / "reports"
+    reports.mkdir()
+    (reports / "performance_latest.json").write_text('{"summary":{"total_videos":3}}', encoding="utf-8")
+    monkeypatch.setattr(main, "DATA_DIR", tmp_path)
+
+    payload = client.get("/api/performance-summary").json()
+
+    assert payload["available"] is True
+    assert payload["summary"]["total_videos"] == 3
+    assert payload["age_windows"] == {}
 
 
 @pytest.mark.parametrize(

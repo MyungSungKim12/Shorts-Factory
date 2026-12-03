@@ -1,5 +1,6 @@
 """스토리 샷 계획, 렌더링 필터, 프로듀서 라우팅 테스트."""
 import asyncio
+import json
 import shutil
 from pathlib import Path
 
@@ -9,12 +10,144 @@ from app.agents import producer
 from app.agents import story_producer
 
 
+@pytest.mark.parametrize("curated, strict", [(False, False), (False, True), (True, True)])
+def test_story_starts_with_first_scene_once_and_keeps_title_on_screen(tmp_path, monkeypatch, curated, strict):
+    work_dir = tmp_path / "work" / "opening"
+    work_dir.mkdir(parents=True)
+    topic = {"topic": "Richat Structure", "visual_identity": _visual_identity()}
+    if curated:
+        topic["curated_reserve_id"] = "richat"
+    (work_dir / "topic.json").write_text(json.dumps(topic), encoding="utf-8")
+    hook = "사막에 거대한 원이 있어요."
+    title = "사막의 원을 하늘에서 보면"
+    scene_texts = [hook, "동그란 암석층이 이어져요."]
+    script = dict(
+        title=title, hook=hook, cta="구독과 좋아요 부탁드려요.",
+        scenes=[{
+            "n": n, "role": role, "narration": text, "duration_sec": 3,
+            "visuals": ["Richat Structure", "Mauritania Richat Structure"],
+        } for n, (role, text) in enumerate(zip(("hook", "close"), scene_texts), 1)],
+    )
+    (work_dir / "script.json").write_text(json.dumps(script, ensure_ascii=False), encoding="utf-8")
+    reference = tmp_path / "proof.jpg"
+    closeup = tmp_path / "proof-close.jpg"
+    for path in (reference, closeup):
+        path.touch()
+    source = {
+        "provider": "curated_reserve" if curated else "wikimedia_image",
+        "media_id": "File:Richat Structure Mauritania.jpg",
+        "keyword": "exact: Richat Structure Mauritania",
+        "source_url": "https://commons.wikimedia.org/wiki/File:Richat_Structure_Mauritania.jpg",
+        "subject_evidence": "Richat Structure Mauritania",
+        "license": "Public domain",
+        "exact_match": True,
+        "verified_subject": True,
+    }
+    spoken = []
+    visuals = []
+    finish = {}
+
+    def prepare(text, raw, wav, ffmpeg, **kwargs):
+        spoken.append(text)
+        return story_producer.TTSResult(wav, "supertonic", "F4", 1.1), 2.4
+
+    def fake_finish(concat, output, srt, title_overlay, *args, **kwargs):
+        finish["subtitles"] = srt.read_text(encoding="utf-8")
+
+    def visual(media, output, duration, ffmpeg, **kwargs):
+        visuals.append(media)
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("curated artwork must not trigger online source selection")
+
+    async def fetch(*args, **kwargs):
+        if curated:
+            unexpected()
+        return closeup, source
+
+    monkeypatch.setattr(story_producer, "load_reserve_media", lambda *args: (
+        [(reference, source), (closeup, {**source, "media_id": "Richat Structure Mauritania closeup"})]
+        if curated else []
+    ), raising=False)
+    monkeypatch.setattr(story_producer, "_select_opening_source", unexpected if curated else lambda *args, **kwargs: {
+        "required_media": reference, "required_metadata": source, "ai_generation": None,
+        "ai_media": None, "strategy": "exact_stock",
+    })
+    monkeypatch.setattr(story_producer, "_prepare_narration", prepare)
+    monkeypatch.setattr(story_producer, "fetch_story_media", fetch)
+    monkeypatch.setattr(story_producer, "_encode_visual", visual)
+    monkeypatch.setattr(story_producer, "_duration", lambda *args: 2.4)
+    monkeypatch.setattr(story_producer, "_concat_files", lambda *args: None)
+    monkeypatch.setattr(story_producer, "_attach_narration", lambda *args: None)
+    monkeypatch.setattr(story_producer, "_create_transition_tone", lambda *args: False)
+    monkeypatch.setattr(story_producer, "_create_title_overlay", lambda text, path: {"text": text})
+    monkeypatch.setattr(story_producer, "_finish_video", fake_finish)
+    monkeypatch.setenv("TTS_SPEED", "1.1")
+
+    result = asyncio.run(story_producer.run_story_producer(
+        tmp_path, "opening", "ffmpeg", strict_opening=strict,
+    ))
+
+    assert spoken == [*scene_texts, script["cta"]]
+    assert result["layout"]["title"]["text"] == title
+    assert title not in finish["subtitles"]
+    assert finish["subtitles"].startswith("1\n00:00:00,000 --> 00:00:02,400\n")
+    assert result["intro"]["mode"] == "hook_narration"
+    assert result["intro"]["text"] == hook
+    assert result["intro"]["start_sec"] == result["intro"]["body_start"] == 0
+    assert result["intro"]["tts"]["voice"] == "F4"
+    assert visuals[0] == reference
+    if strict:
+        assert result["visual_relevance"]["opening_policy"] == "verified_subject"
+    if curated:
+        assert set(visuals) == {reference, closeup}
+        assert result["visual_relevance"]["opening_strategy"] == "curated_reserve"
+
+
 def _visual_identity():
     return {
         "required_exact": True,
         "exact_queries": ["exact: Richat Structure Mauritania"],
         "safe_fallbacks": ["desert aerial"],
     }
+
+
+def test_strict_story_rejects_unverified_first_shot_before_synthesizing(tmp_path, monkeypatch):
+    work_dir = tmp_path / "work" / "invalid-opener"
+    work_dir.mkdir(parents=True)
+    (work_dir / "topic.json").write_text(json.dumps({
+        "topic": "Richat Structure", "visual_identity": _visual_identity(),
+    }), encoding="utf-8")
+    (work_dir / "script.json").write_text(json.dumps({
+        "title": "Richat Structure", "scenes": [{
+            "n": 1, "role": "hook", "narration": "사막에 거대한 원이 있어요.",
+            "visuals": ["Richat Structure", "Mauritania Richat Structure"],
+        }],
+    }), encoding="utf-8")
+
+    monkeypatch.setattr(story_producer, "_select_opening_source", lambda *args, **kwargs: {
+        "required_media": None, "required_metadata": {}, "ai_generation": None,
+        "ai_media": None, "strategy": "stock_only",
+    })
+
+    async def unrelated(*args, opening_identity):
+        assert opening_identity == _visual_identity()
+        return tmp_path / "desert.jpg", {
+            "provider": "pexels_image", "media_id": "321",
+            "source_url": "https://www.pexels.com/photo/sandy-desert-321/",
+            "keyword": "Richat Structure Mauritania",
+        }
+
+    monkeypatch.setattr(story_producer, "fetch_story_media", unrelated)
+    monkeypatch.setattr(story_producer, "_prepare_narration", lambda *args, **kwargs: pytest.fail(
+        "an unverified opening should fail before synthesis",
+    ))
+
+    with pytest.raises(story_producer.OpeningSourceRejected):
+        asyncio.run(story_producer.run_story_producer(
+            tmp_path, "invalid-opener", "ffmpeg", strict_opening=True,
+        ))
+    assert not (work_dir / "produce_log.json").exists()
 
 
 def _opening_call(tmp_path, **kwargs):
@@ -104,6 +237,20 @@ def test_verified_exact_image_can_seed_veo_opening(tmp_path, monkeypatch):
     assert selected["ai_media"].read_bytes() == b"master"
     assert selected["required_media"].read_bytes() == b"image"
     assert "media/ai_openings" in selected["ai_media"].as_posix()
+
+
+def test_automatic_verified_opening_keeps_real_image_and_skips_veo(tmp_path, monkeypatch):
+    exact = tmp_path / "exact.jpg"
+    exact.write_bytes(b"verified original")
+    source = {"provider": "wikimedia_image", "exact_match": True, "media_id": "File:Richat.jpg"}
+    monkeypatch.setattr(story_producer, "fetch_required_exact_media", lambda *args, **kwargs: (exact, source))
+    selection = _opening_call(
+        tmp_path, strict_opening=True,
+        generator=lambda *args: pytest.fail("Automatic first shot must use the real source"),
+    )
+    assert selection["required_media"] == exact
+    assert selection["ai_media"] is None
+    assert selection["strategy"] == "verified_reference_only"
 
 
 def test_two_veo_candidates_keep_both_and_select_closest_reference(
@@ -697,17 +844,17 @@ def test_story_timing_places_spoken_title_before_body_and_cta():
     }
 
 
-def test_story_playback_tempo_defaults_to_1_2(monkeypatch):
+def test_story_playback_tempo_defaults_to_1_1(monkeypatch):
     monkeypatch.delenv("TTS_SPEED", raising=False)
 
-    assert story_producer.story_playback_tempo() == 1.2
+    assert story_producer.story_playback_tempo() == 1.1
 
 
 @pytest.mark.parametrize("value", ["invalid", "0.7", "1.6"])
 def test_story_playback_tempo_rejects_unsafe_values(monkeypatch, value):
     monkeypatch.setenv("TTS_SPEED", value)
 
-    assert story_producer.story_playback_tempo() == 1.2
+    assert story_producer.story_playback_tempo() == 1.1
 
 
 def test_story_playback_tempo_accepts_configured_value(monkeypatch):

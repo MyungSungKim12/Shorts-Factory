@@ -27,6 +27,24 @@ def _topic():
     }
 
 
+def _fallback_topic():
+    topic = _topic()
+    evidence = [
+        "사막의 호수를 둘러싼 일부 구간에는 바닥에서 샘이 솟는 작은 웅덩이가 있어요.",
+        "연구진은 물가의 여러 지점에서 온도를 재고, 유입수가 나오는 자리를 표시했어요.",
+        "여러 달에 걸쳐 나란히 비교한 사진을 보면, 비가 오지 않은 때도 물이 남아 있어요.",
+        "지표에 내린 빗물은 단단한 바위 사이에 난 틈과 자갈층을 지나 아래로 내려갑니다.",
+        "지하 대수층에서 물이 공급되면서, 호수는 고인 물이 증발한 뒤에도 다시 채워져요.",
+        "바위에 하얀 얼룩을 남긴 것은 물이 줄어드는 동안 가장자리에서 자라난 소금 결정이에요.",
+        "월별 수위와 주변 강수량은 따로 적어 두었고, 두 기록이 항상 같은 방향으로 움직이지는 않아요.",
+    ]
+    topic["facts"] = [
+        {**topic["facts"][0], "claim": f"관측 기록 {n}", "value": value}
+        for n, value in enumerate(evidence, 1)
+    ]
+    return topic
+
+
 def _script():
     roles = [
         "hook", "context", "problem", "mechanism", "mechanism",
@@ -146,6 +164,24 @@ def test_research_prompt_requires_selected_domain_and_semantic_deduplication():
     assert "발견 기록과 내부 구조" in prompt
 
 
+def test_research_prompt_labels_conversion_examples_with_window_and_sample():
+    prompt = researcher._story_researcher_prompt(
+        {"performance_feedback": {"winning_patterns": [{
+            "title": "도시의 설계",
+            "views": 1500,
+            "engaged_views": 800,
+            "subscribers_gained_per_1000_engaged_views": 6.25,
+            "age_window": "7d",
+            "age_window_sample_videos": 10,
+        }]}},
+        grounded=True,
+    )
+
+    assert "약 7일 스냅샷, 비교 표본 10개" in prompt
+    assert "참여 조회 800회, 참여 조회 1,000회당 구독 6.25명: 도시의 설계" in prompt
+    assert "조회 1500회: 도시의 설계" not in prompt
+
+
 def test_research_prompt_penalizes_recent_space_and_ocean_overuse():
     prompt = researcher._story_researcher_prompt(
         {
@@ -213,6 +249,42 @@ def test_research_prompt_requires_selection_from_ranked_asset_candidates():
     assert "목록 밖 소재를 선택하지 않는다" in prompt
 
 
+def test_grounded_everyday_slot_can_choose_stock_outside_saved_assets(tmp_path, monkeypatch):
+    candidate = {
+        "title_ko": "오르비에토 지하도시", "exact_query": "Orvieto Underground",
+        "category": "지하도시", "ready_video_count": 2, "selection_score": 94,
+    }
+    topic = {
+        **_topic(),
+        "topic": "에스컬레이터 발판에 홈이 있는 이유",
+        "category": "science_mystery",
+        "target_keyword": "escalator treads",
+        "core_question": "홈은 끝부분에서 어떤 역할을 할까?",
+        "hook_angle": "발판과 끝부분의 빗살이 맞물린다",
+        "facts": [{"claim": "빗살이 발판 홈과 맞물린다", "value": "발판 홈",
+                   "source": "공식 기술 자료", "source_url": "https://example.org/escalator"}],
+        "visual_plan": [{"beat": "hook", "keywords": ["escalator treads", "escalator comb plate"]}],
+        "visual_identity": {"exact_queries": ["exact:escalator treads"],
+                            "safe_fallbacks": ["escalator comb plate"], "required_exact": True},
+    }
+    monkeypatch.setattr(researcher, "rank_asset_backed_candidates", lambda *args, **kwargs: [candidate])
+    monkeypatch.setattr(researcher, "call_agent", lambda **kwargs: json.dumps(topic))
+
+    result = researcher.run_researcher(
+        tmp_path, "20260804-1", recent_topics=[], content_format="story",
+        use_cache=False, verification_policy="grounded_only",
+    )
+
+    assert result["topic"] == topic["topic"]
+    assert result["verification_method"] == "grounded_search"
+
+
+def test_writer_prompt_uses_current_story_playback_tempo(monkeypatch):
+    monkeypatch.setenv("TTS_SPEED", "1.1")
+
+    assert "1.1배로 재생" in writer._story_writer_prompt(_topic())
+
+
 def test_writer_prompt_contains_retention_beats():
     prompt = writer._story_writer_prompt(_topic())
     assert "완성 영상 목표는 70~80초" in prompt
@@ -239,15 +311,13 @@ def test_writer_prompt_contains_retention_beats():
     assert "CHANNEL_EDITORIAL_VIEW" in prompt
     assert "SUBJECT_ANCHORED_VISUALS" in prompt
     assert "제목에서 '비밀'과 '미스터리'에 기대지 말고" in prompt
-    assert "장소 + 숫자 + 실제 장면" in prompt
+    assert "실제 대상과 눈에 보이는 단서" in prompt
     assert "추상 우주·천문 소재" in prompt
-    assert "친근한 설명형 존댓말" in prompt
-    assert "~습니다" in prompt
-    assert "~입니다" in prompt
+    assert "짧고 자연스러운 해요체" in prompt
+    assert "한 문장에는 한 가지 내용" in prompt
     assert "~다체" in prompt
     assert "close 본문에는 \"\uad6c독\"과 \"좋아요\"를 절대 넣지 마라" in prompt
     assert '"title": "100자 이하 제목"' not in prompt
-    assert '"title": "10분만 머물러도 위험한 지하 수정 동굴의 비밀"' in prompt
 
 
 def test_story_information_density_rejects_short_preview_only_narration():
@@ -324,7 +394,7 @@ def test_writer_uses_verified_template_after_two_invalid_responses(tmp_path, mon
     run_id = "verified-template-story"
     work_dir = tmp_path / "work" / run_id
     work_dir.mkdir(parents=True)
-    topic = _topic()
+    topic = _fallback_topic()
     (work_dir / "topic.json").write_text(
         json.dumps(topic, ensure_ascii=False), encoding="utf-8"
     )
@@ -346,7 +416,7 @@ def test_writer_uses_verified_template_after_two_invalid_responses(tmp_path, mon
     assert 320 <= sum(len(scene["narration"]) for scene in result["scenes"]) <= 440
     assert all(scene["narration"].endswith((".", "?", "!")) for scene in result["scenes"])
     assert writer.story_tone_reason(result) is None
-    assert topic["facts"][0]["claim"] in narration
+    assert topic["facts"][0]["value"] in narration
     assert "지하 대수층" in narration
     allowed_visuals = {
         keyword
@@ -365,7 +435,7 @@ def test_writer_uses_verified_template_when_all_llm_providers_are_unavailable(
     work_dir = tmp_path / "work" / run_id
     work_dir.mkdir(parents=True)
     (work_dir / "topic.json").write_text(
-        json.dumps(_topic(), ensure_ascii=False), encoding="utf-8"
+        json.dumps(_fallback_topic(), ensure_ascii=False), encoding="utf-8"
     )
     calls = []
 
@@ -431,33 +501,22 @@ def test_story_researcher_reuses_older_verified_unused_cache_on_provider_outage(
     assert result["verification_method"] == "verified_cache"
 
 
-def test_verified_template_stays_in_contract_with_long_verified_facts():
-    topic = _topic()
-    topic.update({
-        "topic": "핀란드 지하 500미터, 십만 년 후까지 안전해야 할 인류의 마지막 유산",
-        "hook_angle": "지금 만든 경고가 십만 년 뒤 사람에게도 같은 뜻으로 전달될 수 있을까요",
-        "core_question": "인류는 어떻게 핵폐기물을 십만 년 동안 지하에서 안전하게 격리할 수 있을까요",
-    })
-    topic["facts"] = [
-        {
-            "claim": f"검증된 장기 보관 시설의 {index}번째 안전 설계 기록은 여러 방벽을 함께 사용한다고 설명한다",
-            "value": "공개 자료에는 금속 용기와 점토층과 안정적인 암반이 서로 다른 단계에서 물질의 이동을 막는다고 기록되어 있다",
-            "source": "공공 안전기관",
-            "source_url": f"https://example.com/safety/{index}",
-        }
-        for index in range(1, 7)
-    ]
+def test_verified_template_skips_long_verified_facts_without_cutting_them():
+    topic = _fallback_topic()
+    long_sentence = "호숫가에서 여러 해에 걸쳐 수위를 기록하는 동안 측정 지점마다 조사 시간을 달리했고, 일부 지점은 접근 조건에 따라 다른 도구를 사용해 관찰 결과를 따로 기록했어요."
+    topic["facts"].insert(0, {**topic["facts"][0], "value": long_sentence})
 
     script = writer.build_verified_story_script(topic)
     lengths = [len(scene["narration"]) for scene in script["scenes"]]
 
+    assert all("호숫가에서 여러 해에 걸쳐" not in scene["narration"] for scene in script["scenes"])
     assert max(lengths) <= 80
     assert 320 <= sum(lengths) <= 440
     assert writer.validate_script(script, "story")["format"] == "story"
 
 
 def test_verified_template_does_not_repeat_process_boilerplate():
-    script = writer.build_verified_story_script(_topic())
+    script = writer.build_verified_story_script(_fallback_topic())
     narration = " ".join(scene["narration"] for scene in script["scenes"])
 
     assert "확인할 내용입니다" not in narration
@@ -467,18 +526,9 @@ def test_verified_template_does_not_repeat_process_boilerplate():
 
 
 def test_verified_template_avoids_source_names_and_compacts_title():
-    topic = _topic()
-    topic.update({
-        "topic": "남극의 얼음 밑, 수천만 년 전 바다를 지배했던 거대 해양 생물 화석의 비밀",
-        "hook_angle": "얼음 밑에서 고대 바다 생물 흔적이 발견됐습니다",
-        "target_keyword": "antarctic fossil",
-    })
-    topic["facts"] = [{
-        "claim": "남극에서 해양 파충류 화석이 발견되었다",
-        "value": "6,600만 년 전 화석 기록",
-        "source": "University of Melbourne, Oceanwide Expeditions",
-        "source_url": "https://example.com/antarctic-fossil",
-    }]
+    topic = _fallback_topic()
+    topic["topic"] = "아주 오랜 시간 비가 오지 않았는데도 사막 한가운데의 호수 공터에서 물이 사라지지 않는 신기한 이유"
+    topic["facts"][0]["source"] = "University of Melbourne, Oceanwide Expeditions"
 
     script = writer.build_verified_story_script(topic)
     narration = " ".join(scene["narration"] for scene in script["scenes"])
@@ -491,20 +541,15 @@ def test_verified_template_avoids_source_names_and_compacts_title():
 
 
 def test_verified_template_preserves_numeric_grouping_commas():
-    topic = _topic()
-    topic["facts"] = [{
-        "claim": "이 지역에는 연간 1,200mm에서 2,000mm에 달하는 비가 내린다",
-        "value": "연간 1,200mm에서 2,000mm",
-        "source": "공공 기상기관",
-        "source_url": "https://example.com/weather",
-    }]
+    topic = _fallback_topic()
+    topic["facts"][0]["value"] = "관측 시기에 따라 샘물이 호수로 들어오는 지점은 해발 1,200m에서 2,000m 사이에 있어요."
 
     narration = " ".join(
         scene["narration"] for scene in writer.build_verified_story_script(topic)["scenes"]
     )
 
-    assert "1,200mm" in narration
-    assert "2,000mm" in narration
+    assert "1,200m" in narration
+    assert "2,000m" in narration
 
 
 def test_ranking_writer_still_uses_existing_prompt(tmp_path, monkeypatch):

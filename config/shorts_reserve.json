@@ -1,0 +1,114 @@
+[
+  {
+    "id": "bridge-joints",
+    "title": "멀쩡한 다리에 일부러 틈을 내는 이유",
+    "category": "science_mystery",
+    "subject": "bridge expansion joint",
+    "question": "다리 위를 가로지르는 틈은 왜 처음부터 남겨 둘까요?",
+    "verified_at": "2026-11-27",
+    "tags": ["생활과학", "교량", "신축이음", "이상한 지구기록"],
+    "queries": ["bridge expansion joint road deck", "bridge expansion joint gap closeup"],
+    "facts": [
+      ["온도가 바뀌면 다리 길이도 바뀐다", "강재와 콘크리트는 온도에 따라 팽창하거나 수축한다", "버지니아 교통부", "https://www.vdot.virginia.gov/media/vdotvirginiagov/doing-business/technical-guidance-and-support/technical-guidance-documents/structure-and-bridge/migrated/bcbestpractices/CITBC_Module_27_Expansion_Joint_Replacement_pg458-465.pdf"],
+      ["신축 이음은 움직임을 허용한다", "온도 변화로 구조가 움직여도 접합부가 이를 받아 준다", "미 연방 도로청", "https://www.fhwa.dot.gov/ENVIRonment/noise/noise_barriers/design_construction/design/design08.cfm"]
+    ],
+    "narrations": [
+      "이 틈은 다리가 망가져서 생긴 게 아니에요.",
+      "사진을 보면 아스팔트가 갈라진 자국처럼 보여요. 그런데 틈이 차도 끝까지 반듯하게 이어져 있죠.",
+      "겉보기엔 단단한 다리지만, 햇볕에 달아오르면 강철과 콘크리트도 조금씩 길어져요.",
+      "날이 추워지면 반대로 길이가 줄어요. 한쪽을 완전히 붙여 놓으면 그 작은 움직임을 받아 주기 어렵죠.",
+      "그래서 도로와 다리가 만나는 자리에 움직일 공간을 남겨요. 그 부분을 신축 이음이라고 불러요.",
+      "건너편 사진에서도 같은 이유로 낸 틈이 보여요. 이음의 모양은 다리 설계에 따라 달라져요.",
+      "차가 지날 수 있게 길을 이어 주면서도, 구조물끼리는 조금 움직일 수 있게 한 거예요.",
+      "다음에 다리 위로 곧은 선이 나타나면, 고장 난 금인지 처음부터 설계한 틈인지 떠올려 보세요."
+    ],
+    "media": [
+      {"filename": "first.jpg", "sha256": "ef1f833594ee7e649d662a5921cead0e257432043445f80832ddb87c26ce8fa2", "title": "Expansion joint at bridge approach prior to project", "credit": "NCDOTcommunications", "license": "CC BY 2.0 https://creativecommons.org/licenses/by/2.0/", "source_url": "https://commons.wikimedia.org/wiki/File:Expansion_joint_at_bridge_approach_prior_to_project.jpg"},
+      {"filename": "detail.jpg", "sha256": "fa1806a3197992ffc36f1aed3d44d0acbde26daf0696f220b42595a4770cc186", "title": "Expansion joint at bridge span prior to project", "credit": "NCDOTcommunications", "license": "CC BY 2.0 https://creativecommons.org/licenses/by/2.0/", "source_url": "https://commons.wikimedia.org/wiki/File:Expansion_joint_at_bridge_span_prior_to_project.jpg"}
+    ]
+  },
+  {
+    "id": "escalator-comb",
+    "title": "에스컬레이터 발판에 홈이 있는 이유",
+    "category": "science_mystery",
+    "subject": "escalator tread grooves",
+    "question": "계단 발판의 홈은 발판이 바닥 아래로 들어갈 때 무슨 일을 할까요?",
+    "verified_at": "2026-11-27",
+    "tags": ["생활과학", "에스컬레이터", "기계원리", "이상한 지구기록"],
+    "queries": ["escalator tread grooves close up", "escalator comb plate step"],
+    "facts": [
+      ["입구와 출구에 빗살판이 있다", "빗살 끝은 움직이는 발판 표면의 홈에 맞물린다", "캘리포니아 산업관계부", "https://www.dir.ca.gov/title8/3089.html"],
+      ["빗살 끝은 발판 표면 아래에 놓인다", "발판과 고정된 바닥이 만나는 부분의 구조가 규정에 명시돼 있다", "뉴욕시 건축국", "https://www.nyc.gov/assets/buildings/building_code/1938BC_ARTICLE14.pdf"]
+    ],
+    "narrations": [
+      "이 발판의 홈은 바닥 끝에서 쓰여요.",
+      "에스컬레이터에서 내릴 때 발은 바닥으로 가지만, 타고 온 계단은 바닥 밑으로 사라지죠.",
+      "끝에 있는 철판을 자세히 보면, 그 가장자리는 자처럼 평평하지 않고 빗처럼 생겼어요.",
+      "움직이는 발판이 다가오면, 고정된 빗살이 발판에 파인 홈 사이로 들어가요.",
+      "옆에서 그린 그림을 보면 발판은 끝에서 방향을 바꿔, 바닥 아래 안쪽으로 돌아가요.",
+      "발판의 홈은 그때 빗살과 자리를 나눠 갖는 길이에요. 끝부분에서 두 부품이 맞물리죠.",
+      "위아래 끝 모두 이런 빗살판이 있어요. 발로 밟는 면보다 빗살 끝이 아래에 오도록 맞춰요.",
+      "같은 줄무늬라도 발판 위와 바닥 끝에서 보는 의미가 달라요. 내릴 땐 발을 들어 옮기세요."
+    ],
+    "media": [
+      {"filename": "first.jpg", "sha256": "c56faa1e7d751a2382c8ae134253b343cdeb69f0b719e9a72f321f32c03aab70", "title": "Landing of a public escalator", "credit": "Eric Fischer", "license": "CC BY 2.0 https://creativecommons.org/licenses/by/2.0/", "source_url": "https://commons.wikimedia.org/wiki/File:Landing_of_a_public_escalator_(18873933739).jpg"},
+      {"filename": "detail.jpg", "sha256": "5f31129773cb06d4a59ae3aca7b975f3080b4df7e1cf50c5ca2d77c04cae9e42", "title": "Escalator setup (구조 설명 그림)", "credit": "KVDP", "license": "CC0 1.0", "source_url": "https://commons.wikimedia.org/wiki/File:Escalator_setup.JPG"}
+    ]
+  },
+  {
+    "id": "postpile-columns",
+    "title": "돌기둥 꼭대기에 타일 무늬가 생긴 이유",
+    "category": "place_nature",
+    "subject": "Devils Postpile basalt columns",
+    "question": "한쪽에서는 돌기둥인데 꼭대기에서는 왜 타일 바닥처럼 보일까요?",
+    "verified_at": "2026-11-27",
+    "tags": ["자연현상", "현무암", "데블스포스트파일", "이상한 지구기록"],
+    "queries": ["Devils Postpile basalt columns", "Devils Postpile glacial polish"],
+    "facts": [
+      ["식어 수축한 용암에 균열이 생겼다", "현무암질 용암이 식으며 갈라져 각진 기둥이 만들어졌다", "미국 국립공원관리청 지질 지도", "https://www.nps.gov/articles/nps-geodiversity-atlas-devils-postpile-national-monument-california.htm"],
+      ["빙하가 기둥 윗면을 갈았다", "빙하에 섞인 암석과 모래가 기둥 끝을 연마해 평평한 단면과 긁힌 자국을 남겼다", "미국 국립공원관리청", "https://www.nps.gov/places/devilspostpile.htm"]
+    ],
+    "narrations": [
+      "이 돌기둥, 위에서 보면 타일이에요.",
+      "미국 캘리포니아의 데블스 포스트파일이에요. 벽을 보면 각진 돌들이 세로로 길게 서 있어요.",
+      "기둥을 세운 사람이 있나 싶지만, 처음엔 뜨거운 용암이 이곳에 고여 있었어요.",
+      "용암은 식으며 부피가 줄었어요. 그때 생긴 갈라진 선이 안쪽으로 이어지면서 기둥이 된 거예요.",
+      "그런데 지금 보이는 반듯한 윗면은 용암만 만든 게 아니에요. 그 위를 빙하가 지나갔거든요.",
+      "얼음에 들어 있던 모래와 돌이 기둥 끝을 갈았어요. 그래서 꼭대기에는 각진 단면이 드러났죠.",
+      "옆에서는 기둥 벽인데, 위에서는 바닥에 돌을 맞춰 놓은 것처럼 보이는 이유예요.",
+      "화산이 만든 기둥의 모양을, 한참 뒤 지나간 얼음이 깎아서 우리 눈에 보여 준 셈이에요."
+    ],
+    "media": [
+      {"filename": "first.jpg", "sha256": "d0726581c8eeb216f2b6e036a97e1c67db4b5e52d525a93b81ed1a33e091245d", "title": "Devils Postpile basalt formations", "credit": "NPS", "license": "Public domain (NPS photo)", "source_url": "https://www.nps.gov/depo/index.htm"},
+      {"filename": "detail.jpg", "sha256": "8254a1ef382138ccadddbc912a324608870d4e9d969717dcc54d6d2df2f18d18", "title": "Devils Postpile glacial polish", "credit": "NPS", "license": "Public domain (NPS photo)", "source_url": "https://www.nps.gov/depo/index.htm#glacial-polish"}
+    ]
+  },
+  {
+    "id": "badwater-salt",
+    "title": "배드워터 바닥에 벌집무늬를 그리는 물",
+    "category": "place_nature",
+    "subject": "Badwater Basin salt polygons",
+    "question": "배드워터 분지의 흰 바닥은 어떻게 벌집처럼 나뉠까요?",
+    "verified_at": "2026-11-27",
+    "tags": ["자연현상", "소금사막", "데스밸리", "이상한 지구기록"],
+    "queries": ["Badwater Basin salt polygons", "Badwater Basin salt crust detail"],
+    "facts": [
+      ["물이 증발한 뒤 소금이 남는다", "데스밸리 낮은 지대에 모인 물이 증발하면 소금층이 남는다", "미국 국립공원관리청", "https://www.nps.gov/deva/learn/nature/salt-flats.htm"],
+      ["표면 아래의 소금물 흐름이 모양을 설명한다", "현장 관측과 실험으로 짠물이 가라앉고 덜 짠물이 올라오는 흐름이 무늬와 일치함을 확인했다", "Physical Review X", "https://journals.aps.org/prx/abstract/10.1103/PhysRevX.13.011025"]
+    ],
+    "narrations": [
+      "이 벌집무늬, 만드는 건 땅속 물이에요.",
+      "미국 데스밸리의 배드워터 분지예요. 하얀 바닥을 가까이 보면 소금이 줄을 그어 놓았죠.",
+      "비가 올 때 낮은 곳으로 물이 모여요. 물이 다시 날아가도, 그 안에 녹아 있던 소금은 남아요.",
+      "연구자들은 무늬의 이유를 바닥 아래에서 찾았어요. 물이 날아가는 표면 가까이는 소금 농도가 높아져요.",
+      "더 짜고 무거운 물은 아래로 가고, 그보다 덜 짠 물은 위로 올라와요.",
+      "이 움직임이 옆으로 이어지면서 땅속에 흐름의 경계가 생겨요. 표면에는 그 경계를 따라 소금 줄이 자라죠.",
+      "데스밸리 관측과 실험을 같이 해 보니, 보이지 않는 물의 흐름이 벌집 모양을 설명할 수 있었어요.",
+      "말라붙은 바닥처럼 보여도, 그 아래에서 움직이는 물이 저 무늬에 흔적을 남긴 거예요."
+    ],
+    "media": [
+      {"filename": "storm.jpg", "sha256": "dea0c6664bc22ff9067492398b360baeab61f072f390b0fd26632409975b8f69", "title": "Badwater Storm", "credit": "NPS", "license": "Public domain (NPS photo)", "source_url": "https://npgallery.nps.gov/AssetDetail/f3afc3de-155d-4519-3ef5-2ae1f86177f0"},
+      {"filename": "uplift.jpg", "sha256": "9ddf17b42cdb31b65c9647e7704ce102e2c2e35a8a63d63c1ca22f6740b3bae2", "title": "Uplift on the salt flats", "credit": "NPS", "license": "Public domain (NPS photo)", "source_url": "https://npgallery.nps.gov/AssetDetail/f3aecfe1-155d-4519-3e1c-00046a039ffb"}
+    ]
+  }
+]

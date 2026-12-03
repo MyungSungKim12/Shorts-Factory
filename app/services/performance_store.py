@@ -12,6 +12,11 @@ from pathlib import Path
 from typing import Any, Iterable
 
 
+AGE_WINDOWS = {"48h": (36, 48, 60), "7d": (144, 168, 192)}
+MIN_COMPARISON_VIDEOS = 8
+_REPORT_DIMENSIONS = ("category", "writer_mode", "title_pattern", "duration_bucket", "ai_opening")
+
+
 def _connect(data_dir: Path) -> sqlite3.Connection:
     db = sqlite3.connect(Path(data_dir) / "videos.sqlite", timeout=10)
     db.row_factory = sqlite3.Row
@@ -63,6 +68,9 @@ def _init_schema(db: sqlite3.Connection) -> None:
 
         CREATE INDEX IF NOT EXISTS idx_performance_snapshot_at
         ON video_performance_snapshots(snapshot_at);
+
+        CREATE INDEX IF NOT EXISTS idx_performance_age_hours
+        ON video_performance_snapshots(age_hours);
 
         CREATE TABLE IF NOT EXISTS video_retention_points (
             video_id TEXT NOT NULL,
@@ -485,10 +493,127 @@ def _add_report_dimensions(rows: list[dict]) -> None:
         )
 
 
+def subscribers_per_1000_engaged_views(row: dict) -> float | None:
+    engaged = row.get("engaged_views")
+    gained = row.get("subscribers_gained")
+    return 1000 * gained / engaged if engaged and engaged > 0 and gained is not None else None
+
+
+def select_age_window_snapshots(db: sqlite3.Connection, as_of: datetime) -> dict[str, list[dict]]:
+    """Pick one observation per video and window, preferring owner-data coverage."""
+    result = {}
+    cursor = db.cursor()
+    cursor.row_factory = sqlite3.Row
+    for name, (minimum, target, maximum) in AGE_WINDOWS.items():
+        nearest = {}
+        for raw in cursor.execute(
+            "SELECT * FROM video_performance_snapshots WHERE age_hours BETWEEN ? AND ?",
+            (minimum, maximum),
+        ):
+            at = _parse_datetime(raw["snapshot_at"])
+            if at is None or at > as_of:
+                continue
+            row = dict(raw)
+            if row["source_status"] not in {"complete", "analytics_only"}:
+                row["engaged_views"] = None
+                row["subscribers_gained"] = None
+            age = row["age_hours"]
+            sort_key = (row["engaged_views"] is None, abs(age - target), age, at)
+            video_id = row["video_id"]
+            if video_id not in nearest or sort_key < nearest[video_id][0]:
+                nearest[video_id] = (sort_key, row)
+        result[name] = [row for _, row in nearest.values()]
+    return result
+
+
+def _age_window_metrics(rows: list[dict]) -> dict:
+    engaged = [row for row in rows if row.get("engaged_views") is not None]
+    conversions = [row for row in engaged if subscribers_per_1000_engaged_views(row) is not None]
+    engaged_total = sum(row["engaged_views"] for row in conversions)
+    return {
+        "sample_videos": len(rows),
+        "engaged_views_videos": len(engaged),
+        "subscriber_conversion_videos": len(conversions),
+        "median_engaged_views": _median_optional(row["engaged_views"] for row in engaged),
+        "subscribers_gained_per_1000_engaged_views": (
+            round(1000 * sum(row["subscribers_gained"] for row in conversions) / engaged_total, 2)
+            if engaged_total else None
+        ),
+        "median_subscribers_gained_per_1000_engaged_views": _median_optional(
+            subscribers_per_1000_engaged_views(row) for row in conversions
+        ),
+        "conversion_sample_sufficient": len(conversions) >= MIN_COMPARISON_VIDEOS,
+    }
+
+
+def _age_window_groups(rows: list[dict], key: str) -> list[dict]:
+    grouped = defaultdict(list)
+    for row in rows:
+        grouped[str(row.get(key) or "unknown")].append(row)
+    return [
+        {key: label, **_age_window_metrics(grouped[label])}
+        for label in sorted(grouped, key=lambda label: (-len(grouped[label]), label))
+    ]
+
+
+def _age_window_video(row: dict) -> dict:
+    conversion = subscribers_per_1000_engaged_views(row)
+    keys = (
+        "video_id", "run_id", "title", "category", "snapshot_at", "age_hours",
+        "analytics_end_date", "source_status", "engaged_views", "subscribers_gained",
+    )
+    return {
+        **{key: row.get(key) for key in keys},
+        "subscribers_gained_per_1000_engaged_views": round(conversion, 2) if conversion is not None else None,
+    }
+
+
+def _build_age_windows(db: sqlite3.Connection, generated_at: datetime) -> dict:
+    features = {row["video_id"]: dict(row) for row in db.execute("SELECT * FROM video_features")}
+    ages = {}
+    for video_id, feature in features.items():
+        uploaded = _parse_datetime(feature["uploaded_at"])
+        if uploaded is not None:
+            ages[video_id] = (generated_at - uploaded).total_seconds() / 3600
+
+    windows = {}
+    for name, snapshots in select_age_window_snapshots(db, generated_at).items():
+        minimum, target, maximum = AGE_WINDOWS[name]
+        rows = [dict(features.get(row["video_id"], {}), **row) for row in snapshots]
+        _add_report_dimensions(rows)
+        eligible = {video_id for video_id, age in ages.items() if age >= minimum}
+        eligible.update(row["video_id"] for row in rows)
+        ranked = sorted(
+            (row for row in rows if row["engaged_views"] is not None),
+            key=lambda row: (-row["engaged_views"], row["video_id"]),
+        )
+        windows[name] = {
+            "min_age_hours": minimum,
+            "target_age_hours": target,
+            "max_age_hours": maximum,
+            "eligible_videos": len(eligible),
+            **_age_window_metrics(rows),
+            "groups": {key: _age_window_groups(rows, key) for key in _REPORT_DIMENSIONS},
+            "top_videos": [_age_window_video(row) for row in ranked[:5]],
+        }
+
+    return {
+        "basis": "snapshot_age_at_collection",
+        "coverage_note": (
+            "수집 당시 업로드 경과 시간 기준의 근사치입니다. analytics_end_date는 "
+            "요청 종료일이며, 지표 지연으로 해당 시점까지의 실적을 보장하지 않습니다."
+        ),
+        "stayed_to_watch": {"available": False, "value": None},
+        "windows": windows,
+    }
+
+
 def build_performance_report(data_dir: Path, generated_at: datetime) -> dict:
+    generated_at = generated_at.astimezone(timezone.utc)
     with _connect(data_dir) as db:
         _init_schema(db)
         rows = _latest_performance_rows(db)
+        age_windows = _build_age_windows(db, generated_at)
     _add_report_dimensions(rows)
     mature = [row for row in rows if (row.get("age_hours") or 0) >= 24]
     views = [int(row["views"]) for row in mature if row.get("views") is not None]
@@ -499,7 +624,7 @@ def build_performance_report(data_dir: Path, generated_at: datetime) -> dict:
     if any(row.get("source_status") != "complete" for row in mature):
         warnings.append("일부 영상은 공개 통계만 수집되어 시청 유지 지표가 비어 있습니다.")
     return {
-        "generated_at": generated_at.astimezone(timezone.utc).isoformat(),
+        "generated_at": generated_at.isoformat(),
         "summary": {
             "total_videos": len(rows),
             "mature_videos": len(mature),
@@ -511,14 +636,9 @@ def build_performance_report(data_dir: Path, generated_at: datetime) -> dict:
                 row.get("average_view_percentage") for row in mature
             ),
         },
-        "groups": {
-            "category": _group_summary(mature, "category"),
-            "writer_mode": _group_summary(mature, "writer_mode"),
-            "title_pattern": _group_summary(mature, "title_pattern"),
-            "duration_bucket": _group_summary(mature, "duration_bucket"),
-            "ai_opening": _group_summary(mature, "ai_opening"),
-        },
+        "groups": {key: _group_summary(mature, key) for key in _REPORT_DIMENSIONS},
         "videos": mature,
+        "age_windows": age_windows,
         "longform_candidates": _longform_candidates(mature),
         "warnings": warnings,
     }

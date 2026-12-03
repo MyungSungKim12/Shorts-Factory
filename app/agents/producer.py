@@ -16,6 +16,7 @@ from gtts import gTTS
 import requests
 
 from app.services.image_downloader import download_video, download_video_pixabay, download_image
+from app.services.narration_tempo import DEFAULT_SHORTS_TEMPO
 
 
 async def run_producer(
@@ -24,6 +25,8 @@ async def run_producer(
     ffmpeg_path: str,
     content_format: str | None = None,
     work_root: str = "work",
+    *,
+    strict_opening: bool = False,
 ) -> dict:
     """
     script.json을 받아 output.mp4를 생성한다 (간단 버전).
@@ -39,7 +42,8 @@ async def run_producer(
     selected = get_content_format(content_format)
     if selected == "story":
         from app.agents.story_producer import run_story_producer
-        return await run_story_producer(data_dir, date_str, ffmpeg_path, work_root=work_root)
+        options = {"strict_opening": True} if strict_opening else {}
+        return await run_story_producer(data_dir, date_str, ffmpeg_path, work_root=work_root, **options)
 
     work_dir = data_dir / work_root / date_str
     script_file = work_dir / "script.json"
@@ -577,8 +581,8 @@ def _encode_scene_video(media_file: str, mp3_file: str, output_mp4: str, ffmpeg_
     # 미디어 파일이 .mp4면 비디오, .jpg면 이미지
     is_video = media_file.lower().endswith('.mp4')
 
-    # 나레이션 배속 (1.0=원속, 1.2=20% 빠르게 — 숏츠 속도감)
-    tts_speed = os.getenv("TTS_SPEED", "1.2")
+    # 나레이션 배속 (1.0=원속, 1.1=10% 빠르게)
+    tts_speed = os.getenv("TTS_SPEED", str(DEFAULT_SHORTS_TEMPO))
 
     # 모든 씬을 동일 규격(1080x1920/30fps/44.1kHz)으로 통일 — concat 싱크 어긋남 방지
     if extra_vf and not fullscreen:

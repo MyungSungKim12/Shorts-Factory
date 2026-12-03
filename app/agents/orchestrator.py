@@ -16,6 +16,8 @@ from app.services.manual_slot_actions import (
     upload_decision,
 )
 from app.services.slot_reservations import slot_window
+from app.services.quality_gate import validate_upload_package
+from app.services.shorts_reserve import can_use_reserve, install_card, ready_cards
 
 
 def _output_matches_script(work_dir: Path) -> bool:
@@ -74,6 +76,38 @@ def _load_prepared_marker(work_dir: Path, run_id: str) -> dict | None:
     if not isinstance(quality_gate, dict) or quality_gate.get("passed") is not True:
         return None
     return value
+
+
+async def _render_reserve_after_failure(data_dir: Path, run_id: str, ffmpeg_path: str, error: Exception):
+    if not can_use_reserve(error):
+        raise error
+    cards = ready_cards(data_dir, run_id=run_id)
+    target = data_dir / "work" / run_id
+    last = error
+    for card in cards[:2]:
+        staging_id = f"fallback-{run_id}-{card['id']}"
+        staging = data_dir / "staging" / staging_id
+        install_card(card, staging)
+        try:
+            rendered = await run_producer(
+                data_dir, staging_id, ffmpeg_path, content_format="story",
+                work_root="staging", strict_opening=True,
+            )
+            validate_upload_package(staging, ffmpeg_path)
+        except Exception as exc:
+            if not can_use_reserve(exc):
+                raise
+            last = exc
+            continue
+        log_path = staging / "produce_log.json"
+        rendered = {**rendered, "output_file": str(target / "output.mp4")}
+        log_payload = json.loads(log_path.read_text(encoding="utf-8"))
+        log_payload["output_file"] = rendered["output_file"]
+        log_path.write_text(json.dumps(log_payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        for name in ("topic.json", "script.json", "produce_log.json", "output.mp4"):
+            (staging / name).replace(target / name)
+        return card, rendered
+    raise last
 
 
 async def run_pipeline(
@@ -152,6 +186,7 @@ async def run_pipeline(
 
         topic_file = work_dir / "topic.json"
         topic = None
+        reserve_result = None
         package_format = content_format
         if topic_file.exists():
             try:
@@ -163,6 +198,8 @@ async def run_pipeline(
                     package_format = topic["format"]
                 else:
                     topic = validate_topic(saved_topic, content_format)
+                    if isinstance(saved_topic.get("curated_reserve_id"), str):
+                        run_log["curated_reserve_id"] = saved_topic["curated_reserve_id"]
                 run_log["stages"]["researcher"] = {"status": "skipped", "topic": topic.get("topic", "")}
                 print(f"[1/4] 리서처 건너뜀 (오늘 소재 이미 있음: {topic.get('topic', '')})")
             except Exception as e:
@@ -173,9 +210,16 @@ async def run_pipeline(
             if decision == "approved":
                 raise RuntimeError("승인된 수동 소재 파일이 없습니다")
             print("[1/4] 트렌드 리서처 실행 중...")
-            topic = run_researcher(data_dir, run_id, content_format=content_format)
+            try:
+                topic = run_researcher(data_dir, run_id, content_format=content_format)
+            except (RuntimeError, ValueError) as exc:
+                if content_format != "story" or decision == "approved":
+                    raise
+                exc.prebuild_stage = "researcher"
+                reserve_result = await _render_reserve_after_failure(data_dir, run_id, ffmpeg_path, exc)
+                topic = reserve_result[0]["topic"]
             run_log["stages"]["researcher"] = {
-                "status": "success",
+                "status": "reserve" if reserve_result else "success",
                 "topic": topic.get("topic", ""),
                 "items_count": len(topic.get("items", [])),
             }
@@ -190,7 +234,7 @@ async def run_pipeline(
                 script = validate_script(
                     saved_script, package_format
                 )
-                if saved_script.get("writer_mode") in {"llm", "llm_retry", "verified_template"}:
+                if saved_script.get("writer_mode") in {"llm", "llm_retry", "verified_template", "curated_reserve"}:
                     script["writer_mode"] = saved_script["writer_mode"]
                 run_log["stages"]["writer"] = {
                     "status": "skipped",
@@ -206,7 +250,16 @@ async def run_pipeline(
             if decision == "approved":
                 raise RuntimeError("승인된 수동 대본 파일이 없습니다")
             print("[2/4] 대본 작가 실행 중...")
-            script = run_writer(data_dir, run_id, content_format=content_format)
+            try:
+                script = run_writer(data_dir, run_id, content_format=content_format)
+            except (RuntimeError, ValueError) as exc:
+                if content_format != "story" or decision == "approved":
+                    raise
+                reserve_result = await _render_reserve_after_failure(data_dir, run_id, ffmpeg_path, exc)
+                script = reserve_result[0]["script"]
+                run_log["stages"]["researcher"] = {
+                    "status": "reserve", "topic": reserve_result[0]["topic"]["topic"],
+                }
             run_log["stages"]["writer"] = {
                 "status": "success",
                 "title": script.get("title", ""),
@@ -219,6 +272,9 @@ async def run_pipeline(
         # 3. 영상 프로듀서 (영상이 있고 '그 영상을 만든 대본'과 현재 대본이 같을 때만 재사용)
         output_file = work_dir / "output.mp4"
         fresh = _output_matches_script(work_dir)
+        if fresh and prepared is None and decision != "approved":
+            existing_log = json.loads((work_dir / "produce_log.json").read_text(encoding="utf-8"))
+            fresh = (existing_log.get("quality_gate") or {}).get("passed") is not False
         if output_file.exists() and fresh:
             run_log["stages"]["producer"] = {"status": "skipped", "output_file": str(output_file)}
             print(f"[3/4] 프로듀서 건너뜀 (영상이 현재 대본과 일치)")
@@ -228,15 +284,32 @@ async def run_pipeline(
             if output_file.exists() and not fresh:
                 print("[3/4] 대본 변경 감지(해시 불일치) — 기존 영상 폐기 후 재생성")
             print("[3/4] 영상 프로듀서 실행 중...")
-            produce_log = await run_producer(
-                data_dir, run_id, ffmpeg_path, content_format=content_format
-            )
+            options = {"strict_opening": True} if content_format == "story" else {}
+            try:
+                produce_log = await run_producer(
+                    data_dir, run_id, ffmpeg_path, content_format=content_format, **options,
+                )
+                # Live story producer logs this marker. Older finished packages
+                # and direct preview stubs keep their existing upload gate.
+                if (produce_log.get("visual_relevance") or {}).get("opening_policy") == "verified_subject":
+                    validate_upload_package(work_dir, ffmpeg_path)
+            except (RuntimeError, ValueError) as exc:
+                if content_format != "story" or decision == "approved":
+                    raise
+                reserve_result = await _render_reserve_after_failure(data_dir, run_id, ffmpeg_path, exc)
+                card, produce_log = reserve_result
+                run_log["stages"]["researcher"] = {"status": "reserve", "topic": card["topic"]["topic"]}
+                run_log["stages"]["writer"] = {
+                    "status": "reserve", "title": card["script"]["title"], "writer_mode": "curated_reserve",
+                }
             run_log["stages"]["producer"] = {
                 "status": "success",
                 "output_file": produce_log.get("output_file", ""),
                 "duration": produce_log.get("video_duration", 0),
             }
             print(f"✓ 영상 생성: {produce_log.get('output_file')}")
+        if reserve_result:
+            run_log["curated_reserve_id"] = reserve_result[0]["id"]
 
         # 4. 업로더 (중복/한도 체크는 업로더 내부에서 처리)
         print("[4/4] 업로더 실행 중...")

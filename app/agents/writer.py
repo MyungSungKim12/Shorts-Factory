@@ -2,6 +2,7 @@
 import hashlib
 import json
 import re
+from difflib import SequenceMatcher
 from pathlib import Path
 
 from app.content_format import get_content_format
@@ -9,6 +10,7 @@ from app.console import safe_print
 from app.models import validate_manual_story_topic, validate_script, validate_topic
 from app.services.claude_client import call_agent
 from app.services.json_extract import extract_json
+from app.services.narration_tempo import story_playback_tempo
 
 
 _PREVIEW_ONLY_FILLER = (
@@ -18,9 +20,17 @@ _PREVIEW_ONLY_FILLER = (
     "파헤쳐 보겠습니다",
 )
 _FRIENDLY_ENDING_RE = re.compile(
-    r"(?:니다|니까|인가요|일까요|까요|나요|죠|데요|네요|예요|이에요|해요|돼요|있어요|없어요)[.!?]$"
+    r"(?:니다|니까|[가-힣]요|죠)[.!?]$"
 )
 _PLAIN_DECLARATIVE_RE = re.compile(r"(?:다|한다|된다|이다|었다|았다|났다|렸다|졌다)\.$")
+_ENGLISH_PROSE_RE = re.compile(r"[A-Za-z]{2,}(?:[\s,;:]+[A-Za-z]{2,}){2,}")
+_PLAIN_SPOKEN_REPLACEMENTS = {
+    "하다": "합니다", "이다": "입니다", "되다": "됩니다", "크다": "큽니다", "다르다": "다릅니다",
+}
+
+
+class StoryScriptUnavailable(ValueError):
+    """Verified topic fields cannot support a coherent deterministic Shorts script."""
 
 
 def story_tone_reason(script: dict) -> str | None:
@@ -30,8 +40,8 @@ def story_tone_reason(script: dict) -> str | None:
         narration = " ".join(str(scene.get("narration") or "").split())
         sentences.extend(
             sentence.strip()
-            for sentence in re.findall(r"[^.!?]+[.!?]", narration)
-            if sentence.strip()
+            for sentence in re.split(r"(?<=[.!?])\s+", narration)
+            if sentence.strip().endswith((".", "!", "?"))
         )
     if not sentences:
         return "story has no spoken sentences"
@@ -174,8 +184,10 @@ def run_writer(
                 "  [script-writer] 모델 제공자 장애 → 검증 사실 템플릿으로 전환"
             )
             last_error = exc
-            script_dict = validate_script(build_verified_story_script(topic), selected)
-            script_dict = ensure_story_information_density(script_dict)
+            try:
+                script_dict = build_verified_story_script(topic)
+            except StoryScriptUnavailable as unavailable:
+                raise unavailable from exc
             script_dict["writer_mode"] = "verified_template"
             break
         try:
@@ -189,8 +201,10 @@ def run_writer(
             if attempt:
                 if selected == "story":
                     safe_print("  [script-writer] 모델 응답 2회 실패 → 검증 사실 템플릿으로 전환")
-                    script_dict = validate_script(build_verified_story_script(topic), selected)
-                    script_dict = ensure_story_information_density(script_dict)
+                    try:
+                        script_dict = build_verified_story_script(topic)
+                    except StoryScriptUnavailable as unavailable:
+                        raise unavailable from exc
                     script_dict["writer_mode"] = "verified_template"
                     break
                 raise
@@ -206,9 +220,56 @@ def run_writer(
     return script_dict
 
 
+def _verified_spoken_sentence(value: str) -> str | None:
+    """Accept complete Korean narration; don't turn evidence labels into sentences."""
+    sentence = " ".join(str(value).split()).strip()
+    korean_letters = re.findall(r"[가-힣]", sentence)
+    latin_letters = re.findall(r"[A-Za-z]", sentence)
+    if (
+        len(korean_letters) < max(5, len(latin_letters))
+        or _ENGLISH_PROSE_RE.search(sentence)
+        or any(phrase in sentence for phrase in _PREVIEW_ONLY_FILLER)
+        or re.search(r"https?://", sentence)
+    ):
+        return None
+
+    ending = sentence[-1] if sentence.endswith(("?", "!")) else "."
+    spoken = sentence.rstrip(".!?").strip()
+    if not _FRIENDLY_ENDING_RE.search(f"{spoken}{ending}"):
+        replacement = next((suffix for suffix in _PLAIN_SPOKEN_REPLACEMENTS if spoken.endswith(suffix)), None)
+        if spoken.endswith("까"):
+            spoken += "요"
+            ending = "?"
+        elif spoken.endswith("인가"):
+            spoken += "요"
+            ending = "?"
+        elif spoken.endswith("는가"):
+            spoken = f"{spoken[:-1]} 걸까요"
+            ending = "?"
+        elif spoken.endswith(("있다", "없다", "많다", "적다", "작다", "높다", "낮다", "깊다", "같다")):
+            spoken = f"{spoken[:-1]}습니다"
+        elif replacement:
+            spoken = f"{spoken[:-len(replacement)]}{_PLAIN_SPOKEN_REPLACEMENTS[replacement]}"
+        elif spoken.endswith("는다"):
+            spoken = f"{spoken[:-2]}습니다"
+        elif spoken.endswith("다") and len(spoken) > 1 and "가" <= spoken[-2] <= "힣":
+            final = (ord(spoken[-2]) - ord("가")) % 28
+            if final == 4:  # declarative -ㄴ다 → polite -ㅂ니다
+                spoken = f"{spoken[:-2]}{chr(ord(spoken[-2]) + 13)}니다"
+            elif final == 20:  # past tense with final ㅆ → -습니다
+                spoken = f"{spoken[:-1]}습니다"
+            else:
+                return None
+        else:
+            return None
+    if spoken.endswith(("까요", "인가요")):
+        ending = "?"
+    result = f"{spoken}{ending}"
+    return result if 9 <= len(result) <= 75 else None
+
+
 def build_verified_story_script(topic: dict) -> dict:
-    """검증된 topic.json 필드만 조합해 업로드 가능한 스토리 대본을 만든다."""
-    facts = topic["facts"]
+    """Reuse only distinct, intact verified sentences; never fill a runtime quota."""
     visuals = [
         keyword
         for item in topic["visual_plan"]
@@ -218,112 +279,69 @@ def build_verified_story_script(topic: dict) -> dict:
     if len(unique_visuals) == 1:
         unique_visuals.append(unique_visuals[0])
 
-    roles = [
-        "hook", "context", "problem", "mechanism",
-        "mechanism", "payoff", "payoff", "close",
-    ]
-    durations = [7.5] * 8
+    hook = _verified_spoken_sentence(topic["hook_angle"])
+    if not hook or len(hook) > 28:
+        raise StoryScriptUnavailable("verified topic has no short, complete Korean hook")
 
-    def sentence(value: str) -> str:
-        normalized = " ".join(str(value).split()).rstrip(" ,.;:!?")
-        if len(normalized) > 78:
-            shortened = normalized[:75]
-            if " " in shortened:
-                shortened = shortened.rsplit(" ", 1)[0]
-            normalized = shortened.rstrip(" ,.;:!?")
+    narrations = [hook]
+    keys = [re.sub(r"[^가-힣A-Za-z0-9]", "", hook).casefold()]
+    chars = len(hook)
+    for fact in topic["facts"]:
+        for field in ("claim", "value"):
+            for item in re.split(r"(?<=[.!?])\s+", str(fact[field]).strip()):
+                sentence = _verified_spoken_sentence(item)
+                if not sentence or chars + len(sentence) > 440:
+                    continue
+                key = re.sub(r"[^가-힣A-Za-z0-9]", "", sentence).casefold()
+                if any(
+                    key == old
+                    or (min(len(key), len(old)) >= 16 and (key in old or old in key))
+                    or SequenceMatcher(a=key, b=old).ratio() >= 0.87
+                    for old in keys
+                ):
+                    continue
+                narrations.append(sentence)
+                keys.append(key)
+                chars += len(sentence)
+                if len(narrations) == 10:
+                    break
+            if len(narrations) == 10:
+                break
+        if len(narrations) == 10:
+            break
+    if len(narrations) < 8 or chars < 320:
+        raise StoryScriptUnavailable("insufficient distinct Korean evidence for a coherent Shorts script")
 
-        if _FRIENDLY_ENDING_RE.search(f"{normalized}."):
-            return f"{normalized}."
-        if normalized.endswith("까"):
-            return f"{normalized}요?"
-        replacements = (
-            ("있다", "있습니다"),
-            ("없다", "없습니다"),
-            ("이다", "입니다"),
-            ("한다", "합니다"),
-            ("된다", "됩니다"),
-            ("했다", "했습니다"),
-            ("됐다", "됐습니다"),
-            ("알려졌다", "알려졌습니다"),
-            ("발견되었다", "발견되었습니다"),
-            ("건설되었다", "건설되었습니다"),
-            ("일어난다", "일어납니다"),
-            ("들어온다", "들어옵니다"),
-            ("남는다", "남습니다"),
-            ("보인다", "보입니다"),
-        )
-        for plain, friendly in replacements:
-            if normalized.endswith(plain):
-                return f"{normalized[:-len(plain)]}{friendly}."
-        if normalized.endswith("다"):
-            return f"{normalized[:-1]}다는 기록입니다."
-        return f"{normalized}입니다."
-
-    def fact_claim(fact: dict) -> str:
-        return sentence(fact["claim"])
-
-    def fact_value(fact: dict) -> str:
-        return sentence(fact["value"])
-
-    first = facts[0]
-    second = facts[1] if len(facts) > 1 else facts[0]
-    narrations = [
-        sentence(topic["hook_angle"]),
-        sentence(f"{topic['topic']}, 핵심 질문은 {topic['core_question']}"),
-        fact_claim(first),
-        fact_value(first),
-        fact_claim(second),
-        fact_value(second),
-        sentence(topic.get("selection_reason") or topic["core_question"]),
-        sentence(f"확인된 기록이 남긴 질문은 {topic['core_question']}"),
-    ]
-    verified_units = [
-        f"{fact['claim']}, {fact['value']}"
-        for fact in facts
-    ]
-    unit_index = 0
-    while sum(len(item) for item in narrations) < 320 and unit_index < 24:
-        index = 1 + (unit_index % 6)
-        expanded = narrations[index].rstrip(".") + ", " + verified_units[unit_index % len(verified_units)]
-        narrations[index] = sentence(expanded)
-        unit_index += 1
-    while sum(len(item) for item in narrations) > 440:
-        index = max(range(len(narrations)), key=lambda item: len(narrations[item]))
-        previous = narrations[index]
-        current = previous.rstrip(".")
-        overflow = sum(len(item) for item in narrations) - 440
-        keep = max(24, len(current) - overflow - 12)
-        shortened = current[:keep].rstrip(" ,.;:!?")
-        replacement = sentence(shortened)
-        if len(replacement) >= len(previous):
-            shorter = current[:max(12, len(current) - max(8, overflow + 4))]
-            replacement = f"{shorter.rstrip(' ,.;:!?')}입니다."
-        narrations[index] = replacement
+    roles = ["hook", "context", "problem", *(["mechanism"] * (len(narrations) - 6)), "payoff", "payoff", "close"]
+    durations = [3.0, *([round(59 / (len(narrations) - 1), 1)] * (len(narrations) - 1))]
 
     scenes = []
     for index, (role, duration, narration) in enumerate(
         zip(roles, durations, narrations), start=1
     ):
-        fact = facts[(index - 1) % len(facts)]
         scenes.append({
             "n": index,
             "role": role,
             "narration": narration,
             "visuals": unique_visuals[:3],
             "duration_sec": duration,
-            "emphasis": [fact["claim"]],
+            "emphasis": [],
         })
 
-    return {
+    script = {
         "format": "story",
         "title": _compact_story_title(topic),
         "description": "검증된 자료를 바탕으로 핵심 내용을 정리했습니다.",
         "tags": [topic["category"], topic["target_keyword"]],
-        "hook": topic["hook_angle"],
+        "hook": hook,
         "scenes": scenes,
         "cta": "이런 이야기의 다음 편도 궁금하다면 구독과 좋아요 부탁드립니다.",
         "total_duration_sec": sum(durations),
     }
+    try:
+        return ensure_story_information_density(validate_script(script, "story"))
+    except ValueError as exc:
+        raise StoryScriptUnavailable(f"verified evidence did not yield a valid Shorts script: {exc}") from exc
 
 
 def _story_writer_prompt(topic: dict) -> str:
@@ -366,23 +384,23 @@ Preserve exact_queries as the hook and close subject anchor. Use safe_fallbacks 
 - CHANNEL_EDITORIAL_VIEW: 마지막 payoff 또는 close에 검증된 사실만으로 "왜 이 이야기가 중요한지"를 해석하는 채널 고유 문장 한 개를 넣어라. 새로운 사실·수치·인과관계는 만들지 마라.
 - SUBJECT_ANCHORED_VISUALS: 모든 일반 스톡 검색어에도 exact_queries의 실제 대상명 또는 같은 대상군을 식별하는 핵심 명사를 포함하라. 대상과 무관한 분위기 영상, 일몰, 일반 풍경, 캠핑, 도시 영상으로 빈 장면을 채우지 마라.
 - 위 NARRATIVE_PATTERN의 순서를 이번 영상의 중심 구조로 사용하고, 제목과 첫 문장을 매번 같은 공식으로 반복하지 마라.
-- 제목에서 '비밀'과 '미스터리'에 기대지 말고, 가능하면 장소 + 숫자 + 실제 장면이 한눈에 보이는 문장으로 쓴다.
+- 제목에서 '비밀'과 '미스터리'에 기대지 말고, 실제 대상과 눈에 보이는 단서가 먼저 드러나게 쓴다. 숫자는 이해에 도움이 될 때만 쓴다.
 - 제목은 목표 22~34자, 최대 42자다. 42자를 넘기는 설명형 제목은 실패다.
-- 좋은 제목 구조: "지하 500m, 20억 년 전 자연 핵반응로", "땅속 85m, 2만 명이 숨은 도시", "10분만 머물러도 위험한 수정 동굴".
+- 좋은 제목 구조: "에스컬레이터 발판은 왜 빗살처럼 생겼을까?", "비행기 창문 아래에 작은 구멍이 있는 이유", "눈 왔는데 왜 다리부터 얼어붙을까?". 소재에 맞춰 쓰고 예시를 그대로 복사하지 않는다.
 - 나쁜 제목 구조: "충격적 진실", "생명의 증거일까?", "OO의 미스터리", "OO의 비밀"처럼 추상어만 남는 제목.
 - 추상 우주·천문 소재, 암흑물질·블랙홀·우주론·행성 대기 같은 설명형 소재처럼 영상 장면이 떠오르지 않는 표현을 제목과 hook에서 반복하지 마라.
 
 [잔존 구조]
-- 8~10개 씬으로 작성하고 duration_sec 합계는 반드시 60~68초다. 앞에 제목 음성 인트로, 뒤에 CTA가 붙으며 최종 영상은 70~85초를 목표로 하고 90초를 넘지 않는다. 전체 음성은 피치를 유지한 채 1.2배로 재생된다.
-- 각 narration은 공백 포함 75자 이하, 모든 씬 narration 합계는 공백 포함 320~440자다. 핵심 사실만 남기고 같은 의미를 반복하지 않는다.
-- 정보 전달 순서는 배경, 구체적 기록, 기묘한 이유, 가능한 설명 또는 원리, 아직 불확실한 부분, 이 기록이 중요한 이유를 모두 포함한다.
+- 8~10개 씬으로 작성하고 duration_sec 합계는 반드시 60~68초다. 제목은 화면에만 표시하고 낭독하지 않는다. 첫 씬이 바로 시작하며 뒤에 CTA 한 번이 붙는다. 최종 영상은 90초를 넘지 않는다. 전체 음성은 피치를 유지한 채 {story_playback_tempo():g}배로 재생된다.
+- 각 narration은 공백 포함 75자 이하, 모든 씬 narration 합계는 공백 포함 320~440자다. 차분히 읽을 수 있도록 320~380자를 우선하고, 같은 의미를 반복하지 않는다.
+- 핵심 질문 하나를 따라 배경, 눈에 보이는 단서, 구체적 기록, 가능한 설명 또는 원리를 전달한다. 아직 불확실한 부분은 실제로 남아 있을 때만 설명한다.
 - "알아보겠습니다", "살펴보겠습니다", "확인해 보겠습니다", "파헤쳐 보겠습니다"처럼 내용을 말하지 않고 다음 설명을 예고하는 문장을 쓰지 않는다.
 - 모든 narration은 마침표·물음표·느낌표 중 하나의 종결 문장부호로 끝나는 완결 문장이다.
-- 문체는 시청자에게 말을 건네는 친근한 설명형 존댓말이다. `~습니다`, `~입니다`를 기본으로 하고, 흐름에 따라 `~죠`, `~일까요?`, `~인데요`를 자연스럽게 섞는다.
+- 문체는 한 사람에게 얘기하듯 짧고 자연스러운 해요체를 기본으로 한다. `~죠`, `~일까요?`, `~인데요`는 문맥에 맞을 때만 쓰고, 한 문장에는 한 가지 내용만 담는다.
 - 딱딱한 보고서식 `~다체`를 연속해서 쓰지 마라. 전체 문장의 최소 70%는 존댓말 종결이어야 하며, 반말·과도한 예능 말투·억지 감탄은 쓰지 않는다.
-- 젊은 여성 아나운서가 흥미로운 사실을 한 사람에게 설명하듯 쓰되, 문장 끝을 모두 같은 표현으로 반복하지 않는다.
+- 뉴스 원고를 읽는 어순을 피하고, 낯선 용어가 꼭 필요하면 화면에 보이는 모습부터 쉬운 말로 풀어준다.
 - 전환·대조·조건·원인과 결과의 경계에는 쉼표를 넣고, 문장부호 없이 여러 절을 이어 쓰지 않는다. 소리 내어 읽었을 때 한 호흡이 지나치게 길어지지 않게 한다.
-- 0~3초 hook: 인사, 채널명, 로고, 주제 소개 없이 결과나 모순부터 말한다.
+- 0~3초 hook: 인사, 채널명, 로고, 주제 소개 없이 검증된 결과나 모순부터 말한다. 첫 씬 narration과 hook을 같은 한 문장(공백 포함 약 24자 이내)으로 쓰고, 다음 씬에서 반복하지 않는다.
 - 10초 안에 작은 답 하나를 주되 최종 원리는 남겨 둔다.
 - 12~15초, 25~30초, 45~50초 부근에 새 질문, 검증 수치, 시각 전환 중 하나를 둔다.
 - 흐름은 hook → context → problem → mechanism → payoff → close다.
@@ -399,7 +417,7 @@ Preserve exact_queries as the hook and close subject anchor. Use safe_fallbacks 
 [JSON만 출력]
 {{
   "format": "story",
-  "title": "10분만 머물러도 위험한 지하 수정 동굴의 비밀",
+  "title": "실제 대상과 눈에 보이는 단서를 담은 제목",
   "description": "검증 내용과 출처를 요약한 설명",
   "tags": ["태그1", "태그2", "태그3"],
   "hook": "첫 3초 문장",
@@ -407,13 +425,13 @@ Preserve exact_queries as the hook and close subject anchor. Use safe_fallbacks 
     {{
       "n": 1,
       "role": "hook",
-      "narration": "결과 또는 모순을 먼저 말하는 문장",
-      "visuals": ["desert lake aerial", "cracked desert ground"],
-      "duration_sec": 7.5,
-      "emphasis": ["비가 없는데", "마르지 않는다"]
+      "narration": "첫 3초 문장",
+      "visuals": ["verified subject close up", "verified subject visible detail"],
+      "duration_sec": 3,
+      "emphasis": ["첫 화면의 단서"]
     }}
   ],
-  "cta": "이런 자연의 비밀이 더 궁금하다면, 구독과 좋아요 부탁드립니다.",
+  "cta": "이런 이야기가 더 궁금하면 구독과 좋아요 눌러 주세요.",
   "total_duration_sec": 60
 }}
 

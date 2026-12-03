@@ -214,3 +214,5 @@ venv\Scripts\python.exe scripts\collect_performance.py
 ```
 
 분석 인증은 `credentials/analytics_token.json`을 사용하며 업로드 인증인 `credentials/token.json`을 변경하지 않는다. 수집 결과는 `data/reports/performance_latest.json`과 `data/videos.sqlite`의 영구 분석 테이블에 저장된다. 리포트에는 상위 쇼츠 기반 `longform_candidates`가 포함되며, 분석 API가 실패해도 자동 제작·업로드 프로세스에는 영향을 주지 않는다.
+
+리포트와 `/api/performance-summary`의 `age_windows`는 업로드 후 약 48시간·7일의 참여 조회수와 참여 조회 1,000회당 획득 구독자를 비교한다. 두 구간은 수집 시점 기준의 근사치이며 표본·지표가 비어 있으면 누락으로 표시한다. Studio의 ‘시청을 선택한 비율’은 이 수집기에서 제공하지 않는다.

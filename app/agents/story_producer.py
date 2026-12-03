@@ -21,12 +21,16 @@ from app.services.ai_opening_library import (
     validate_ai_opening,
 )
 from app.services.media_library import (
+    OpeningSourceRejected,
     exact_source_matches,
     fetch_required_exact_media,
     fetch_story_media,
+    opening_source_evidence,
 )
 from app.services.media_probe import shorts_max_duration
+from app.services.narration_tempo import story_playback_tempo
 from app.services.process_runner import run_checked
+from app.services.shorts_reserve import load_reserve_media
 from app.services.temp_cleanup import mark_temp_owner
 from app.services.tts import TTSResult, synthesize
 from app.services.visual_relevance import ensure_visual_identity, story_scene_queries
@@ -34,7 +38,7 @@ from app.services.vertex_video import generate_opening_video
 
 
 DEFAULT_STORY_CTA = "이런 이야기가 더 궁금하다면, 구독과 좋아요 부탁드립니다."
-PRESERVE_FULL_IMAGE_PROVIDERS = {"wikimedia_image", "nasa_image"}
+PRESERVE_FULL_IMAGE_PROVIDERS = {"wikimedia_image", "nasa_image", "curated_reserve"}
 
 
 STORY_LAYOUT = {
@@ -59,8 +63,9 @@ def _select_opening_source(
     generator=None,
     validator=None,
     derivative_builder=None,
+    strict_opening: bool = False,
 ) -> dict:
-    """영구 AI 자산을 우선하고 실제 기준 이미지가 있을 때만 새로 생성한다."""
+    """자동 제작은 원본 화면으로 시작하고, 수동은 검증된 AI 재현도 허용한다."""
     result = {
         "required_media": None,
         "required_metadata": {},
@@ -81,9 +86,19 @@ def _select_opening_source(
     derivative_builder = derivative_builder or build_opening_derivative
 
     reusable = library.find_reusable_asset(subject_key)
-    if reusable is not None:
+    metadata = dict(reusable.source_metadata) if reusable is not None else {}
+    if reusable is not None and (
+        not strict_opening or (
+            opening_source_evidence(identity, metadata) == "wikimedia_exact"
+            and reusable.source_url == metadata.get("source_url")
+        )
+    ):
+        if strict_opening:
+            return {
+                **result, "required_media": reusable.reference_path,
+                "required_metadata": metadata, "strategy": "verified_reference_only",
+            }
         library.mark_asset_used(reusable.asset_id, run_id)
-        metadata = dict(reusable.source_metadata)
         metadata.update(
             ai_asset_id=reusable.asset_id,
             ai_reference=True,
@@ -108,7 +123,8 @@ def _select_opening_source(
 
     try:
         media, metadata = fetch_required_exact_media(
-            identity, temp_dir / "required-exact", used_ids
+            identity, temp_dir / "required-exact", used_ids,
+            **({"verify_opening": True} if strict_opening else {}),
         )
     except RuntimeError as exc:
         exact_error = " ".join(str(exc).split())[:300]
@@ -122,6 +138,12 @@ def _select_opening_source(
             },
         )
         return result
+
+    if strict_opening:
+        return {
+            **result, "required_media": media, "required_metadata": metadata,
+            "strategy": "verified_reference_only",
+        }
 
     try:
         candidate_count = min(2, max(1, int(os.getenv("VEO_CANDIDATES", "1"))))
@@ -316,15 +338,6 @@ def build_story_timing(
     }
 
 
-def story_playback_tempo() -> float:
-    """Return the pitch-preserving story narration tempo from TTS_SPEED."""
-    try:
-        tempo = float(os.getenv("TTS_SPEED", "1.2"))
-    except ValueError:
-        return 1.2
-    return tempo if 0.8 <= tempo <= 1.5 else 1.2
-
-
 def _retime_audio(source: Path, tempo: float, ffmpeg_path: str) -> None:
     """Retime narration without changing pitch, then atomically replace the WAV."""
     output = source.with_name(f".{source.stem}.retimed{source.suffix}")
@@ -349,8 +362,8 @@ def _retime_audio(source: Path, tempo: float, ffmpeg_path: str) -> None:
 
 
 def _retime_story_narrations(
-    intro: Path,
-    intro_result: TTSResult,
+    intro: Path | None,
+    intro_result: TTSResult | None,
     scenes: dict[int, Path],
     scene_results: dict[int, TTSResult],
     cta: Path | None,
@@ -359,13 +372,15 @@ def _retime_story_narrations(
     ffmpeg_path: str,
 ) -> dict[str, float]:
     """Reach one target rate without accelerating native-speed audio twice."""
-    adjustments = {"intro": _post_tempo(target_rate, intro_result)}
+    adjustments = {}
+    if intro is not None and intro_result is not None:
+        adjustments["intro"] = _post_tempo(target_rate, intro_result)
     for scene_number, result in scene_results.items():
         adjustments[f"scene_{scene_number}"] = _post_tempo(target_rate, result)
     if cta is not None and cta_result is not None:
         adjustments["cta"] = _post_tempo(target_rate, cta_result)
 
-    if not math.isclose(adjustments["intro"], 1.0, abs_tol=0.01):
+    if intro is not None and not math.isclose(adjustments.get("intro", 1.0), 1.0, abs_tol=0.01):
         _retime_audio(intro, adjustments["intro"], ffmpeg_path)
     for scene_number, narration in scenes.items():
         tempo = adjustments[f"scene_{scene_number}"]
@@ -439,18 +454,17 @@ def _prepare_narration(
     ffmpeg_path: str,
     *,
     ssml: str | None = None,
+    local_only: bool = False,
 ):
     """Create one exact narration; retry with local Supertonic if audio repeats."""
-    for provider in (None, "supertonic"):
+    for provider in (("supertonic",) if local_only else (None, "supertonic")):
         result = synthesize(text, raw_output, provider=provider, ssml=ssml)
         _trim_narration(raw_output, wav_output, ffmpeg_path)
         duration = _duration(wav_output, ffmpeg_path)
         if _narration_duration_is_plausible(text, duration):
             return result, duration
-        safe_print(
-            f"  ⚠️ 반복 발화 의심 음성 폐기: {duration:.2f}초, "
-            f"{result.provider} → Supertonic 재생성"
-        )
+        retry = " → Supertonic 재생성" if provider is None else ""
+        safe_print(f"  ⚠️ 반복 발화 의심 음성 폐기: {duration:.2f}초, {result.provider}{retry}")
     raise RuntimeError("반복 발화로 의심되는 비정상 길이의 음성이 재생성 후에도 남았습니다")
 
 
@@ -1194,6 +1208,8 @@ async def run_story_producer(
     run_id: str,
     ffmpeg_path: str,
     work_root: str = "work",
+    *,
+    strict_opening: bool = False,
 ) -> dict:
     """스토리 대본을 1080x1920 MP4로 제작하고 전체 출처를 기록한다."""
     work_dir = Path(data_dir) / work_root / run_id
@@ -1207,43 +1223,59 @@ async def run_story_producer(
     topic = json.loads(topic_file.read_text(encoding="utf-8"))
     identity = ensure_visual_identity(topic)["visual_identity"]
     scene_queries = story_scene_queries(script, topic)
+    scenes = script["scenes"]
+    hook = scenes[0]
+    reserve_media = load_reserve_media(Path(data_dir), topic)
+    strict_opening = strict_opening or bool(reserve_media)
 
     with tempfile.TemporaryDirectory(prefix="shorts-factory-") as tmpdir:
         tmp_path = Path(tmpdir)
         mark_temp_owner(tmp_path)
         used_ids: set[str] = set()
-        opening_source = _select_opening_source(
-            identity,
-            topic,
-            Path(data_dir),
-            tmp_path,
-            used_ids,
-            ffmpeg_path=ffmpeg_path,
-            run_id=run_id,
-        )
+        if reserve_media:
+            opening_source = {
+                "required_media": reserve_media[0][0],
+                "required_metadata": reserve_media[0][1],
+                "ai_media": None,
+                "ai_generation": None,
+                "strategy": "curated_reserve",
+            }
+        else:
+            opening_source = _select_opening_source(
+                identity,
+                topic,
+                Path(data_dir),
+                tmp_path,
+                used_ids,
+                ffmpeg_path=ffmpeg_path,
+                run_id=run_id,
+                strict_opening=strict_opening,
+            )
         required_media = opening_source["required_media"]
         required_metadata = opening_source["required_metadata"]
+        first_media = required_media
+        first_metadata = required_metadata
+        opening_evidence = opening_source_evidence(identity, first_metadata)
+        if strict_opening and (first_media is None or not opening_evidence):
+            if reserve_media:
+                raise OpeningSourceRejected("검증된 예비 자료가 소재를 직접 보여주지 않습니다")
+            first_media, first_metadata = await fetch_story_media(
+                scene_queries.get(hook["n"], hook.get("visuals", [])),
+                tmp_path / "verified-opening",
+                used_ids,
+                opening_identity=identity,
+            )
+            opening_evidence = opening_source_evidence(identity, first_metadata)
+            if first_media is None or not opening_evidence:
+                raise OpeningSourceRejected()
         tts_results = []
         narration_files = {}
         scene_tts_results = {}
         scene_durations = {}
         audio_durations = {}
 
-        spoken_intro = _spoken_intro(script["title"])
-        intro_raw = tmp_path / "narration-intro-raw.mp3"
-        intro_narration = tmp_path / "narration-intro.wav"
-        intro_tts_text = _tts_text(spoken_intro)
-        intro_result, intro_audio_duration = _prepare_narration(
-            intro_tts_text,
-            intro_raw,
-            intro_narration,
-            ffmpeg_path,
-            ssml=_intro_pause_ssml(intro_tts_text),
-        )
-        tts_results.append(intro_result)
-
         safe_print("  → 설정된 여성 스토리 나레이션 생성 중...")
-        for scene in script.get("scenes", []):
+        for scene in scenes:
             narration_raw = tmp_path / f"narration-{scene['n']:02d}-raw.mp3"
             narration = tmp_path / f"narration-{scene['n']:02d}.wav"
             narration_text = _tts_text(scene["narration"])
@@ -1253,6 +1285,7 @@ async def run_story_producer(
                 narration,
                 ffmpeg_path,
                 ssml=_tts_ssml(narration_text),
+                local_only=bool(reserve_media),
             )
             tts_results.append(result)
             scene_tts_results[scene["n"]] = result
@@ -1276,14 +1309,15 @@ async def run_story_producer(
                 cta_narration,
                 ffmpeg_path,
                 ssml=_tts_ssml(cta_text),
+                local_only=bool(reserve_media),
             )
             tts_results.append(cta_result)
 
         audio_tempo = story_playback_tempo()
         safe_print(f"  → 스토리 목표 발화 속도 적용: {audio_tempo:.3f}배")
         post_tempo_adjustments = _retime_story_narrations(
-            intro_narration,
-            intro_result,
+            None,
+            None,
             narration_files,
             scene_tts_results,
             cta_narration,
@@ -1291,13 +1325,11 @@ async def run_story_producer(
             audio_tempo,
             ffmpeg_path,
         )
-        intro_audio_duration = _duration(intro_narration, ffmpeg_path)
-        for scene_number, narration in narration_files.items():
+        for scene in scenes:
+            scene_number = scene["n"]
+            narration = narration_files[scene_number]
             audio_duration = _duration(narration, ffmpeg_path)
             audio_durations[scene_number] = audio_duration
-            scene = next(
-                item for item in script["scenes"] if item["n"] == scene_number
-            )
             scene_durations[scene_number] = _scene_duration(
                 float(scene["duration_sec"]), audio_duration
             )
@@ -1306,8 +1338,10 @@ async def run_story_producer(
 
         body_duration = sum(scene_durations.values())
         story_timing = build_story_timing(
-            intro_audio_duration, body_duration, cta_audio_duration
+            0.0, body_duration, cta_audio_duration, padding=0.0
         )
+        intro_result = scene_tts_results[hook["n"]]
+        intro_audio_duration = audio_durations[hook["n"]]
 
         safe_print("  → 무료 미디어 선별 및 2~4초 샷 생성 중...")
         sources = []
@@ -1315,53 +1349,60 @@ async def run_story_producer(
         global_shot_n = 0
         last_media = None
         last_metadata = {}
-        first_media = None
-        first_metadata = {}
-        for scene in script.get("scenes", []):
+        try:
+            max_ai_duration = float(os.getenv("VEO_OPENING_MAX_SEC", "3.0"))
+        except ValueError:
+            max_ai_duration = 3.0
+        ai_media = opening_source["ai_media"]
+        if opening_source["ai_generation"] is not None:
+            opening_source["ai_generation"]["used_duration_sec"] = 0.0
+        for scene in scenes:
             shots = _scene_shots(scene, scene_durations[scene["n"]])
             visual_clips = []
             for local_index, shot in enumerate(shots, start=1):
                 global_shot_n += 1
-                use_required_media = (
-                    required_media is not None
-                    and local_index == 1
-                    and scene.get("role") in {"hook", "close"}
-                )
-                if use_required_media:
+                if reserve_media:
+                    media, metadata = reserve_media[(global_shot_n - 1) % len(reserve_media)]
+                elif global_shot_n == 1 and first_media is not None:
+                    media, metadata = first_media, first_metadata
+                elif required_media is not None and local_index == 1 and scene.get("role") == "close":
                     media = required_media
-                    metadata = dict(required_metadata)
-                    metadata["reused_exact_asset"] = scene.get("role") == "close"
-                    is_new_source = False
+                    metadata = {**required_metadata, "reused_exact_asset": True}
                 else:
                     media, metadata = await fetch_story_media(
                         scene_queries.get(scene["n"], [shot["keyword"]]),
                         tmp_path / f"media-{global_shot_n:03d}",
                         used_ids,
                     )
-                    media, metadata, is_new_source = _resolve_story_media(
+                    media, metadata, _ = _resolve_story_media(
                         media, metadata, last_media, last_metadata
                     )
                 if media is None:
                     media = tmp_path / f"fallback-{global_shot_n:03d}.jpg"
                     _create_fallback_image(media, scene["n"])
-                if first_media is None or (
-                    is_new_source and first_metadata.get("fallback")
-                ):
-                    first_media = media
+                if global_shot_n == 1:
                     first_metadata = metadata
-                if is_new_source or last_media is None:
-                    last_media = media
-                    last_metadata = metadata
+                last_media = media
+                last_metadata = metadata
                 clip = tmp_path / f"shot-{global_shot_n:03d}.mp4"
-                _encode_visual(
-                    media,
-                    clip,
-                    shot["duration_sec"],
-                    ffmpeg_path,
-                    preserve_full=metadata.get("provider") in PRESERVE_FULL_IMAGE_PROVIDERS,
-                    motion_index=global_shot_n - 1,
+                ai_duration, rest_duration = _opening_segment_durations(
+                    shot["duration_sec"], global_shot_n == 1 and ai_media is not None, max_ai_duration
                 )
-                visual_clips.append(clip)
+                if ai_duration > 0:
+                    ai_clip = tmp_path / "hook-ai.mp4"
+                    _encode_visual(ai_media, ai_clip, ai_duration, ffmpeg_path)
+                    visual_clips.append(ai_clip)
+                    opening_source["ai_generation"]["used_duration_sec"] = ai_duration
+                if rest_duration > 0:
+                    _encode_visual(
+                        media,
+                        clip,
+                        rest_duration,
+                        ffmpeg_path,
+                        preserve_full=metadata.get("provider") in PRESERVE_FULL_IMAGE_PROVIDERS,
+                        motion_index=global_shot_n - 1,
+                    )
+                    visual_clips.append(clip)
                 sources.append({
                     "scene": scene["n"],
                     "shot": global_shot_n,
@@ -1381,52 +1422,12 @@ async def run_story_producer(
             )
             scene_videos.append(scene_video)
 
-        if first_media is None or last_media is None:
+        if last_media is None:
             raise RuntimeError("CTA 엔딩에 재사용할 마지막 시각 소스가 없습니다")
-        intro_visual = tmp_path / "intro-visual.mp4"
-        try:
-            max_ai_duration = float(os.getenv("VEO_OPENING_MAX_SEC", "3.0"))
-        except ValueError:
-            max_ai_duration = 3.0
-        ai_media = opening_source["ai_media"]
-        ai_duration, stock_duration = _opening_segment_durations(
-            story_timing["intro_duration"], bool(ai_media), max_ai_duration
-        )
-        if ai_media is not None and stock_duration > 0:
-            ai_segment = tmp_path / "intro-ai-segment.mp4"
-            stock_segment = tmp_path / "intro-stock-segment.mp4"
-            _encode_visual(ai_media, ai_segment, ai_duration, ffmpeg_path)
-            _encode_visual(
-                first_media,
-                stock_segment,
-                stock_duration,
-                ffmpeg_path,
-                preserve_full=first_metadata.get("provider") in PRESERVE_FULL_IMAGE_PROVIDERS,
-            )
-            _concat_files([ai_segment, stock_segment], intro_visual, ffmpeg_path, tmp_path)
-        elif ai_media is not None:
-            _encode_visual(ai_media, intro_visual, ai_duration, ffmpeg_path)
-        else:
-            _encode_visual(
-                first_media,
-                intro_visual,
-                story_timing["intro_duration"],
-                ffmpeg_path,
-                preserve_full=first_metadata.get("provider") in PRESERVE_FULL_IMAGE_PROVIDERS,
-            )
-        if opening_source["ai_generation"] is not None:
-            opening_source["ai_generation"]["used_duration_sec"] = ai_duration
-        intro_video = tmp_path / "scene-intro.mp4"
-        _attach_narration(
-            intro_visual,
-            intro_narration,
-            intro_video,
-            story_timing["intro_duration"],
-            ffmpeg_path,
-        )
-        scene_videos.insert(0, intro_video)
 
         if cta_plan["append"]:
+            if reserve_media:
+                last_media, last_metadata = reserve_media[global_shot_n % len(reserve_media)]
             cta_visual = tmp_path / "cta-visual.mp4"
             _encode_visual(
                 last_media,
@@ -1454,11 +1455,6 @@ async def run_story_producer(
             scene_durations,
             audio_durations,
             srt_path,
-            intro={
-                "text": spoken_intro,
-                "audio_end": intro_audio_duration,
-                "body_start": story_timing["body_start"],
-            },
             cta={
                 "text": cta_text,
                 "start": story_timing["cta_start"],
@@ -1508,15 +1504,20 @@ async def run_story_producer(
             "shot_count": len(sources),
         },
         "intro": {
-            "text": spoken_intro,
+            "mode": "hook_narration",
+            "text": hook["narration"],
+            "scene_n": hook["n"],
+            "start_sec": 0.0,
+            "body_start": story_timing["body_start"],
             "audio_duration": round(intro_audio_duration, 3),
-            "duration": story_timing["intro_duration"],
+            "duration": scene_durations[hook["n"]],
             "tts": {
                 "provider": intro_result.provider,
                 "voice": intro_result.voice,
                 "speaking_rate": intro_result.speaking_rate,
             },
             "visual_source": first_metadata,
+            "opening_evidence": opening_evidence,
             "ai_generation": opening_source["ai_generation"],
         },
         "cta": {
@@ -1535,6 +1536,7 @@ async def run_story_producer(
         "visual_relevance": {
             **build_visual_relevance(identity, sources, scene_queries),
             "opening_strategy": opening_source["strategy"],
+            **({"opening_policy": "verified_subject"} if strict_opening else {}),
         },
         "fallback_shots": sum(1 for item in sources if item.get("fallback")),
         "experiment": "story_v1_retention",

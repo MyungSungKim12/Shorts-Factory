@@ -6,6 +6,7 @@ import re
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
 import requests
 
@@ -28,10 +29,39 @@ _PROPER_QUERY_NOISE = _STOCK_NOISE_TOKENS | frozenset({
     "cave", "tunnel", "mine", "mountain", "river", "lake", "desert",
     "storm", "cloud", "lightning", "forest", "stone", "rock", "ruins",
 })
+_OPENING_CONNECTORS = _QUERY_NOISE_TOKENS | frozenset({
+    "a", "an", "for", "on", "to", "by", "with", "and", "from",
+    "video", "footage", "portrait", "photograph", "shot",
+})
+_GENERIC_SINGLE_OPENING_SUBJECTS = _PROPER_QUERY_NOISE | frozenset({
+    "arch", "artifact", "bridge", "crater", "fossil", "glacier", "ice", "ocean",
+    "park", "reservoir", "road", "sign", "volcano", "waterfall", "window",
+})
+_OPENING_CONTEXT = frozenset({
+    "sign", "signs", "signage", "signboard", "signpost", "poster", "placard",
+    "map", "diagram", "illustration", "animation", "rendering", "reconstruction",
+    "replica", "miniature", "souvenir", "logo", "stamp", "exhibit", "mockup",
+})
+_INDIRECT_SUBJECT = re.compile(
+    r"\b(?:near|nearby|outside|toward|towards|en route to|direction to|road to|"
+    r"trail to|entrance to|model of|diagram of|ai generated)\b"
+)
+_RESERVE_HOSTS = frozenset({
+    "commons.wikimedia.org", "nps.gov", "usgs.gov",
+})
 
 
 class MediaTooLarge(requests.RequestException):
     """무료 미디어가 설정된 다운로드 상한을 초과했다."""
+
+
+class OpeningSourceRejected(RuntimeError):
+    """Automatic publication cannot proceed without evidence for its real opening."""
+
+    code = "visual_opening_evidence"
+
+    def __init__(self, detail: str = "검증된 실제 오프닝 소스 없음"):
+        super().__init__(f"{self.code}: {detail}")
 
 
 @dataclass(frozen=True)
@@ -82,9 +112,13 @@ def exact_candidate_matches(query: str, candidate: MediaCandidate) -> bool:
 
 def exact_source_matches(source: dict) -> bool:
     """Revalidate persisted producer metadata instead of trusting exact_match."""
-    if source.get("provider") != "wikimedia_image" or not source.get("exact_match"):
+    if not source.get("exact_match"):
         return False
     query = source.get("keyword")
+    if source.get("provider") == "curated_reserve":
+        return opening_source_evidence({"exact_queries": [query]}, source) == "curated_reserve"
+    if source.get("provider") != "wikimedia_image":
+        return False
     media_id = source.get("media_id")
     if not isinstance(query, str) or not isinstance(media_id, str):
         return False
@@ -129,6 +163,124 @@ def stock_candidate_matches(query: str, candidate: MediaCandidate) -> bool:
     if named_tokens and not named_tokens.issubset(evidence_tokens):
         return False
     return bool(query_tokens & evidence_tokens)
+
+
+def _opening_words(value: str) -> list[str]:
+    text = re.sub(r"\bclose[ _-]+up\b", "closeup", value.casefold())
+    return re.findall(r"[^\W_]+", text)
+
+
+def _shows_different_subject(anchor: list[str], words: list[str]) -> bool:
+    return bool(
+        (_OPENING_CONTEXT & set(words)) - set(anchor)
+        or _INDIRECT_SUBJECT.search(" ".join(words))
+    )
+
+
+def _shows_opening_subject(anchor: list[str], evidence: str) -> bool:
+    words = _opening_words(evidence)
+    if _shows_different_subject(anchor, words):
+        return False
+    significant = [word for word in words if word not in _OPENING_CONNECTORS]
+    return any(
+        significant[index:index + len(anchor)] == anchor
+        for index in range(len(significant) - len(anchor) + 1)
+    )
+
+
+def _commons_license_allows_reuse(value: str) -> bool:
+    normalized = " ".join(_opening_words(value))
+    return bool(re.fullmatch(
+        r"public domain|cc0(?: \d+(?: \d+)*)?|cc by(?: sa)?(?: \d+(?: \d+)*)?",
+        normalized,
+    ))
+
+
+def _canonical_opening_subject(identity: dict) -> str:
+    queries = identity.get("exact_queries") or []
+    # Later search variants may drop the subject; only the canonical query proves it.
+    canonical = next(
+        (value.strip() for value in queries if isinstance(value, str) and value.strip()), "",
+    )
+    return canonical[len("exact:"):].strip() if canonical.lower().startswith("exact:") else canonical
+
+
+def opening_source_evidence(identity: dict, source: dict) -> str | None:
+    """Prove the displayed source depicts the topic, not merely the search query."""
+    anchor = [
+        word for word in _opening_words(_canonical_opening_subject(identity))
+        if word not in _OPENING_CONNECTORS
+    ]
+    if not anchor or not isinstance(source, dict):
+        return None
+    if len(anchor) == 1 and anchor[0] in _GENERIC_SINGLE_OPENING_SUBJECTS:
+        return None
+    media_id = str(source.get("media_id") or "").strip()
+    if not media_id:
+        return None
+    try:
+        url = urlsplit(str(source.get("source_url") or ""))
+        if url.scheme != "https" or url.username or url.password or url.port not in {None, 443}:
+            return None
+        host = url.hostname or ""
+    except ValueError:
+        return None
+    path = unquote(url.path)
+    provider = source.get("provider")
+    description = str(source.get("subject_evidence") or "")
+    license_name = str(source.get("license") or "").strip()
+
+    if provider == "curated_reserve":
+        if (
+            source.get("verified_subject") is True
+            and license_name
+            and path not in {"", "/"}
+            and any(host == allowed or host.endswith(f".{allowed}") for allowed in _RESERVE_HOSTS)
+            and _shows_opening_subject(anchor, description)
+        ):
+            return "curated_reserve"
+        return None
+
+    # A filename/URL can name the right place while the provider describes a
+    # sign or illustration. Description alone is not affirmative provenance.
+    if description and _shows_different_subject(anchor, _opening_words(description)):
+        return None
+
+    if provider == "wikimedia_image":
+        if host != "commons.wikimedia.org" or not path.startswith("/wiki/File:"):
+            return None
+        filename = path.removeprefix("/wiki/").replace("_", " ")
+        if filename.casefold() != media_id.replace("_", " ").casefold():
+            return None
+        title = filename.removeprefix("File:").rsplit(".", 1)[0]
+        if _commons_license_allows_reuse(license_name) and _shows_opening_subject(anchor, title):
+            return "wikimedia_exact"
+        return None
+
+    # With stock, a single generic word (e.g. 'crater') cannot prove the class
+    # of object, much less a location. Use the provider's asset-specific caption.
+    if len(set(anchor)) < 2:
+        return None
+    if provider in {"pexels_video", "pexels_image"} and host in {"pexels.com", "www.pexels.com"}:
+        section = "video" if provider == "pexels_video" else "photo"
+    elif provider == "pixabay_video" and host in {"pixabay.com", "www.pixabay.com"}:
+        section = "videos"
+    else:
+        return None
+    match = re.fullmatch(rf"/(?:[a-z]{{2}}(?:-[a-z]{{2}})?/)?{section}/([^/]+)-{re.escape(media_id)}/?", path)
+    if match and _shows_opening_subject(anchor, match[1]):
+        return "stock_subject"
+    return None
+
+
+def _candidate_opening_evidence(identity: dict, candidate: MediaCandidate) -> str | None:
+    return opening_source_evidence(identity, {
+        "provider": candidate.provider,
+        "media_id": candidate.media_id,
+        "source_url": candidate.source_url,
+        "subject_evidence": candidate.description,
+        "license": candidate.license,
+    })
 
 
 def _resolution_quality(width: int, height: int) -> tuple:
@@ -551,6 +703,8 @@ async def fetch_story_media(
     keywords: list[str],
     output_stem: Path,
     used_ids: set[str],
+    *,
+    opening_identity: dict | None = None,
 ) -> tuple[Path | None, dict]:
     """검색어 순서를 지키며 무료 소스를 내려받고 출처 메타데이터를 반환한다."""
     clean_keywords = list(dict.fromkeys(value.strip() for value in keywords if value.strip()))
@@ -558,7 +712,7 @@ async def fetch_story_media(
     for keyword_index, raw_keyword in enumerate(clean_keywords):
         exact = raw_keyword.lower().startswith("exact:")
         keyword = raw_keyword.split(":", 1)[1].strip() if exact else raw_keyword
-        if not exact:
+        if not exact and opening_identity is None:
             saved = _matching_saved_ai_image(keyword, used_ids)
             if saved is not None:
                 source, metadata = saved
@@ -583,14 +737,20 @@ async def fetch_story_media(
         )
         for collect in providers:
             for candidate in choose_candidates(collect(keyword), used_ids):
-                if (
+                opening_evidence = None
+                if opening_identity is not None:
+                    opening_evidence = _candidate_opening_evidence(opening_identity, candidate)
+                    if opening_evidence is None:
+                        rejected_candidates += 1
+                        continue
+                elif (
                     exact
                     and candidate.provider == "wikimedia_image"
                     and not exact_candidate_matches(keyword, candidate)
                 ):
                     rejected_candidates += 1
                     continue
-                if (
+                elif (
                     not exact
                     and candidate.provider != "wikimedia_image"
                     and not stock_candidate_matches(keyword, candidate)
@@ -630,7 +790,11 @@ async def fetch_story_media(
                 if candidate.description:
                     metadata["subject_evidence"] = candidate.description
                 if exact and candidate.provider == "wikimedia_image":
-                    metadata["exact_match"] = True
+                    metadata["exact_match"] = opening_identity is None or exact_candidate_matches(
+                        keyword, candidate,
+                    )
+                if opening_evidence:
+                    metadata["opening_evidence"] = opening_evidence
                 return output, metadata
 
     return None, {
@@ -650,6 +814,8 @@ def fetch_required_exact_media(
     identity: dict,
     destination: Path,
     used_ids: set[str],
+    *,
+    verify_opening: bool = False,
 ) -> tuple[Path, dict]:
     """Download one licensed Wikimedia asset that matches the subject anchor."""
     raw_queries = identity.get("exact_queries") or []
@@ -662,7 +828,12 @@ def fetch_required_exact_media(
     rejected_candidates = 0
     for query_index, query in enumerate(queries):
         for candidate in choose_candidates(_wikimedia_image_candidates(query), used_ids):
-            if not candidate.license.strip() or not exact_candidate_matches(query, candidate):
+            opening_evidence = _candidate_opening_evidence(identity, candidate) if verify_opening else None
+            matches = (
+                opening_evidence == "wikimedia_exact" if verify_opening
+                else exact_candidate_matches(query, candidate)
+            )
+            if not candidate.license.strip() or not matches:
                 rejected_candidates += 1
                 continue
             try:
@@ -695,6 +866,10 @@ def fetch_required_exact_media(
                 metadata["attribution"] = candidate.attribution
             if candidate.description:
                 metadata["subject_evidence"] = candidate.description
+            if opening_evidence:
+                metadata["opening_evidence"] = opening_evidence
+                metadata["search_keyword"] = query
+                metadata["keyword"] = _canonical_opening_subject(identity)
             return output, metadata
 
     raise RuntimeError("required exact Wikimedia media is unavailable")

@@ -23,6 +23,7 @@ from app.agents.researcher import run_researcher  # noqa: E402
 from app.agents.writer import run_writer  # noqa: E402
 from app.content_format import get_content_format  # noqa: E402
 from app.services.quality_gate import validate_upload_package  # noqa: E402
+from app.services.shorts_reserve import prepare_with_reserve  # noqa: E402
 from app.services.recovery import acquire_global_lock, release_owned_lock  # noqa: E402
 from app.services.notifications import safe_error, send_alert  # noqa: E402
 from app.services.manual_slot_pipeline import run_manual_prebuild  # noqa: E402
@@ -248,40 +249,30 @@ def _prepare(
                 "target", lambda: ensure_target_available(data_dir, initial_run_id)
             )
         selected = get_content_format()
-        _run_stage(
-            "researcher",
-            lambda: run_researcher(
-                data_dir,
-                staging_id,
-                content_format=selected,
-                work_root="staging",
-            ),
-        )
-        _run_stage(
-            "writer",
-            lambda: run_writer(
-                data_dir,
-                staging_id,
-                content_format=selected,
-                work_root="staging",
-            ),
-        )
-        _run_stage(
-            "producer",
-            lambda: asyncio.run(
+        def build(path: Path, card: dict | None) -> dict:
+            if card is None:
+                _run_stage("researcher", lambda: run_researcher(
+                    data_dir, path.name, content_format=selected, work_root="staging",
+                ))
+                _run_stage("writer", lambda: run_writer(
+                    data_dir, path.name, content_format=selected, work_root="staging",
+                ))
+            if slot is not None:
+                _run_stage("target", lambda: _ensure_future_slot(initial_scheduled_at, now_fn(), slot))
+            options = {"strict_opening": True} if selected == "story" else {}
+            _run_stage("producer", lambda: asyncio.run(
                 run_producer(
-                    data_dir,
-                    staging_id,
-                    ffmpeg_path,
-                    content_format=selected,
-                    work_root="staging",
+                    data_dir, path.name, ffmpeg_path, content_format=selected,
+                    work_root="staging", **options,
                 )
-            ),
-        )
-        quality = _run_stage(
-            "quality_gate",
-            lambda: validate_upload_package(staging_dir, ffmpeg_path),
-        )
+            ))
+            return _run_stage("quality_gate", lambda: validate_upload_package(path, ffmpeg_path))
+
+        if selected == "story":
+            staging_dir, quality = prepare_with_reserve(data_dir, staging_dir, initial_run_id, build)
+            staging_id = staging_dir.name
+        else:
+            quality = build(staging_dir, None)
         if slot is None:
             run_id, scheduled_at = _run_stage(
                 "target", lambda: next_scheduled_slot(now_fn())

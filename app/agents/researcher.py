@@ -1,5 +1,7 @@
 """트렌드 리서처 에이전트 — topic.json 생성."""
 import json
+import os
+import re
 from datetime import datetime
 from pathlib import Path
 
@@ -32,17 +34,17 @@ def _is_daily_quota_error(error: Exception) -> bool:
 
 # 새 미스터리 영상의 조회·좋아요 상위 두 소재군을 하루 두 번씩 운영한다.
 _SCIENCE_MYSTERY = {
-    "name": "과학의 경계/미해결 관측",
+    "name": "생활 과학/눈으로 보는 이상 현상",
     "category": "science_mystery",
-    "desc": "관측과 실험 기록은 분명하지만 원인·신호·결과 해석이 아직 완전히 합의되지 않은 과학 미스터리.",
-    "examples": "극한 자연 관측, 예상과 달랐던 지상 탐사 결과, 설명 후보가 여러 개인 실험 기록",
+    "desc": "평소에 본 물건·교통수단·날씨에서 놓쳤던 디테일이나, 화면만 봐도 신기한 실제 자연 현상.",
+    "examples": "발판에 난 홈, 비행기 창문 아래 작은 구멍, 눈에 띄는 이상 기상",
     "visual_fallback": "unexplained scientific observation",
 }
 _HIDDEN_WORLD = {
-    "name": "숨겨진 세계/금지된 구조",
+    "name": "도시·역사의 숨은 설계/실물 미스터리",
     "category": "hidden_world",
-    "desc": "지하·빙하 아래·폐쇄 구역처럼 보이지 않는 곳에 실제로 존재하는 장소와 구조의 비밀.",
-    "examples": "빙하 아래 호수, 폐쇄된 지하 시설, 버려진 거대 구조와 금지 구역",
+    "desc": "도시와 오래된 건축·물건에서 왜 그렇게 만들었는지 궁금해지는 구조, 또는 화면이 강한 실제 장소 미스터리.",
+    "examples": "다리에 남겨둔 틈, 오래된 문이나 길의 독특한 설계, 실물 장면이 강한 동굴·터널",
     "visual_fallback": "hidden underground structure",
 }
 SLOT_CATEGORIES = {
@@ -53,17 +55,17 @@ SLOT_CATEGORIES = {
 }
 
 _SCIENCE_FOCUS_DOMAINS = (
-    {"key": "atmosphere_weather", "name": "대기·기상", "desc": "극한 기상과 설명하기 어려운 대기 관측", "examples": "상층 번개, 원통 구름, 비정상적인 대기파"},
+    {"key": "everyday_science", "name": "익숙한 물건의 생활 과학", "desc": "매일 보는 물건에 왜 그런 모양·부품이 있는지 눈으로 확인하는 이야기", "examples": "에스컬레이터 발판의 홈, 냄비 뚜껑의 작은 구멍", "source_scope": "stock_or_library"},
     {"key": "geology_extreme", "name": "지질·극한 자연", "desc": "사막·화산·암석·지각에서 확인된 상식 밖 현상", "examples": "움직이는 돌, 불타는 분화구, 거대 균열"},
     {"key": "earth_records", "name": "지구 기록·탐사 이상", "desc": "지상 탐사와 계측 기록에서 확인된 예상 밖 결과", "examples": "자연 핵반응로, 극한 압력 기록, 오래된 지질 흔적"},
-    {"key": "anomalous_physics", "name": "변칙 물리·기술", "desc": "기존 예상과 어긋난 실험·탐사·공학 관측", "examples": "예상 밖 가속, 측정 장비의 반복 이상, 극한 기술 기록"},
+    {"key": "transport_design", "name": "교통수단의 뜻밖의 설계", "desc": "비행기·기차 등 익숙한 교통수단에 숨어 있는 눈에 보이는 설계의 이유", "examples": "비행기 창문의 작은 구멍, 기차 바퀴의 기울어진 모양", "source_scope": "stock_or_library"},
 )
 
 _HIDDEN_FOCUS_DOMAINS = (
-    {"key": "ancient_engineering", "name": "고대 구조·기술", "desc": "실제로 확인된 고대 건축·도시·공학의 숨겨진 구조", "examples": "매몰 도시, 거석 구조, 고대 수로"},
+    {"key": "city_design", "name": "도시에서 매일 놓치는 설계", "desc": "길·건물·다리에서 직접 볼 수 있는 구조의 뜻밖의 이유", "examples": "다리에 남겨둔 틈, 건물 벽에 줄지어 난 구멍", "source_scope": "stock_or_library"},
     {"key": "underground_forbidden", "name": "지하·금지 시설", "desc": "지하와 산속에 감춰진 실제 시설·터널·공간", "examples": "폐쇄 지하기지, 암반 터널, 비공개 저장 시설"},
     {"key": "abandoned_restricted", "name": "버려진 장소·제한 구역", "desc": "폐쇄되었거나 접근이 어려운 실제 장소와 남겨진 구조", "examples": "폐광 도시, 버려진 연구소, 출입 제한 터널"},
-    {"key": "ice_polar", "name": "빙하·극지", "desc": "빙하와 극지 아래 실제로 보존되거나 발견된 세계", "examples": "빙하 아래 호수, 얼음 터널, 극지 퇴적층"},
+    {"key": "history_in_objects", "name": "옛 물건으로 보는 생활사", "desc": "옛 도구나 건축의 특이한 모양에서 당시 사람들의 생활을 보여주는 이야기", "examples": "오래된 성문 안쪽의 구조, 옛 우체통의 독특한 모양", "source_scope": "stock_or_library"},
 )
 
 _OVEREXPOSED_DOMAIN_KEYWORDS = {
@@ -197,13 +199,22 @@ def run_researcher(
         except ValueError:
             slot = None
     category = SLOT_CATEGORIES.get(slot)
+    scheduled_id = os.getenv("PIPELINE_RUN_ID", "")
+    focus_id = (
+        scheduled_id
+        if work_root == "staging" and run_id.startswith("prebuild-")
+        and re.fullmatch(r"\d{8}-[1-4]", scheduled_id)
+        else run_id
+    )
+    focus_domain = story_focus_domain(focus_id) if selected == "story" else None
+    grounded_stock_allowed = (focus_domain or {}).get("source_scope") == "stock_or_library"
 
     # 프롬프트에 전달할 컨텍스트
     context = {
         "ranking_size": 5,
         "recent_topics": recent_topics,
         "category": category,
-        "focus_domain": story_focus_domain(run_id) if selected == "story" else None,
+        "focus_domain": focus_domain,
         "performance_feedback": performance_feedback,
         "asset_candidates": asset_candidates,
     }
@@ -211,7 +222,8 @@ def run_researcher(
         safe_print(f"  · 회차 {slot} 카테고리: {category['name']}")
     if asset_candidates:
         safe_print(
-            f"  · 저장 자산 기반 미사용 후보 {len(asset_candidates)}개 중 소재 선정"
+            f"  · 저장 자산 기반 미사용 후보 {len(asset_candidates)}개"
+            + ("와 무료 자료 후보 비교" if grounded_stock_allowed else " 중 소재 선정")
         )
 
     # 사실 검증 규칙(AGENTS.md): 검증 방식과 근거를 항상 기록한다.
@@ -230,10 +242,10 @@ def run_researcher(
             performance_feedback.get("avoid_subjects") or [],
         ) is not None
 
-    def _validate_candidate(raw_topic: dict) -> dict:
+    def _validate_candidate(raw_topic: dict, *, allow_stock: bool = False) -> dict:
         candidate = validate_topic(raw_topic, selected)
         if selected == "story":
-            if asset_candidates:
+            if asset_candidates and not allow_stock:
                 if not topic_matches_asset_candidate(candidate, asset_candidates):
                     raise ValueError(
                         "저장된 제작 가능 AI 자산 후보에 없는 소재를 선택했습니다"
@@ -320,7 +332,7 @@ def run_researcher(
                 raw_topic = extract_json(topic)
                 raw_topic["verification_method"] = "grounded_search"
                 raw_topic["verified_at"] = datetime.now().isoformat()
-                topic_dict = _validate_candidate(raw_topic)
+                topic_dict = _validate_candidate(raw_topic, allow_stock=grounded_stock_allowed)
                 break
             except (TypeError, ValueError) as error:
                 grounded_error = error
@@ -405,6 +417,7 @@ def _story_researcher_prompt(context: dict, grounded: bool = True) -> str:
     recent = context.get("recent_topics") or []
     category = context.get("category") or {}
     focus_domain = context.get("focus_domain") or {}
+    compare_stock = grounded and focus_domain.get("source_scope") == "stock_or_library"
     feedback = context.get("performance_feedback") or {}
     asset_candidates = context.get("asset_candidates") or []
     rejected_selections = context.get("rejected_selections") or []
@@ -414,10 +427,12 @@ def _story_researcher_prompt(context: dict, grounded: bool = True) -> str:
         f"- 방향 설명: {category.get('desc')}\n"
         f"- 좋은 출발점: {category.get('examples')}"
         if category else
-        "- 이번 회차 방향: 위험, 반전, 거대한 규모 중 하나가 분명한 이야기"
+        "- 이번 회차 방향: 익숙한 대상의 의외의 역할 또는 첫 화면에 잡히는 실제 반전"
     )
     if asset_candidates and category:
         category_block += (
+            "\n- 이번 회차에는 익숙한 대상을 우선하고, 강한 저장 자산 후보도 함께 비교한다."
+            if compare_stock else
             "\n- 단, 회차 방향은 동점 후보의 보조 기준이다. 저장 자산의 제작 가능성, "
             "호기심, 과거 중복 회피를 우선한다."
         )
@@ -425,11 +440,11 @@ def _story_researcher_prompt(context: dict, grounded: bool = True) -> str:
         f"- 이번 회차 하위 영역: {focus_domain.get('name')}\n"
         f"- 하위 영역 설명: {focus_domain.get('desc')}\n"
         f"- 권장 소재 예시: {focus_domain.get('examples')}\n"
-        "- 이 영역 밖의 소재는 선택하지 않는다."
+        "- 이 영역을 우선하되, 더 강한 화면과 한 문장으로 설명되는 반전이 있는 검증 후보가 있으면 비교한다."
         if focus_domain else
         "- 이번 회차 하위 영역: 상위 방향 안에서 최근 소재와 가장 다른 영역"
     )
-    if asset_candidates:
+    if asset_candidates and not compare_stock:
         focus_block += (
             "\n- 제작 가능 자산 후보가 있으면 하위 영역을 억지로 맞추지 말고, "
             "후보 목록 안에서 가장 강한 새 소재를 선택한다."
@@ -445,14 +460,23 @@ def _story_researcher_prompt(context: dict, grounded: bool = True) -> str:
         "- 추상 우주·천문 소재는 자동 제작 금지: 암흑물질, 블랙홀, 우주론, 은하, 행성 대기, "
         "금성 대기, 타이탄·토성 같은 먼 천체 관측 소재를 선택하지 않는다.\n"
         "- 위 소재는 설명이 흥미로워도 무료 영상이 추상적이고 첫 피드 테스트에서 이탈 위험이 높으므로 후보에서 탈락시킨다.\n"
-        "- 대신 지하·빙하·동굴·도시·폐쇄 구역, 사막·화산·호수·실제 구조물처럼 눈앞에 그려지는 지구 기반 소재를 우선한다."
+        "- 익숙한 생활 물건·교통·도시 디자인을 먼저 고려한다. 지하·빙하·동굴·도시·폐쇄 구역도 첫 장면에서 실물이 눈에 띄고, 질문과 답이 쉬운 경우 포함한다."
     )
     winners = feedback.get("winning_patterns") or []
     winner_lines = []
     for item in winners[:6]:
         tags = ", ".join(item.get("pattern_tags") or [])
+        window = {"48h": "48시간", "7d": "7일"}.get(item.get("age_window"))
+        conversion = item.get("subscribers_gained_per_1000_engaged_views")
+        if window and conversion is not None:
+            metric = (
+                f"약 {window} 스냅샷, 비교 표본 {item['age_window_sample_videos']}개: "
+                f"참여 조회 {item['engaged_views']}회, 참여 조회 1,000회당 구독 {conversion:g}명"
+            )
+        else:
+            metric = f"조회 {item.get('views', 0)}회"
         winner_lines.append(
-            f"- 조회 {item.get('views', 0)}회: {item.get('title')} "
+            f"- {metric}: {item.get('title')} "
             f"(패턴: {tags or '장소·반전·실물 장면'})"
         )
     avoid_subjects = feedback.get("avoid_subjects") or []
@@ -471,19 +495,20 @@ def _story_researcher_prompt(context: dict, grounded: bool = True) -> str:
     performance_block = (
         "[성과 기반 추천 방식]\n"
         "- 하루 4개 쇼츠는 정답 영상이 아니라 소재 실험판이다. 회차별로 서로 다른 소재 축을 테스트하고, 성과가 확인된 축만 롱폼 후보로 승격한다.\n"
-        "- 최근 성과가 좋았던 축은 '지하/숨겨진 장소/고대 공학/숫자/버려진 구조/빙하·화산·호수'처럼 눈에 보이는 실물 미스터리다.\n"
+        "- 성과가 좋았던 영상의 구체적인 장면과 상식 반전만 참고한다. 같은 장소 유형(동굴·지하 시설 등)을 반복하는 근거로 삼지 않는다.\n"
         "- 아래 상위 소재를 그대로 반복하지 말고, 왜 잘됐는지 패턴만 빌려 새 장소·새 사건·새 관측값으로 바꿔라.\n"
-        + ("\n".join(winner_lines) if winner_lines else "- 성과 데이터가 부족하면 지하·고대 구조·폐쇄 시설·극한 지형을 우선한다.")
+        + ("\n".join(winner_lines) if winner_lines else "- 성과 데이터가 부족하면 친숙한 물건, 이동수단, 도시와 자연에서 바로 눈에 들어오는 모순을 찾는다.")
         + "\n\n[롱폼 후보 승격]\n"
         "- 조회수·시청 유지가 좋은 쇼츠는 롱폼 후보로만 기록한다. 자동 쇼츠에서는 같은 소재를 반복하지 말고, 비슷한 호기심 구조를 가진 다른 실제 대상을 찾는다.\n"
-        + ("\n".join(longform_lines) if longform_lines else "- 아직 롱폼 후보가 부족하면 쇼츠는 지하·구조물·실제 장소형 소재 실험에 집중한다.")
+        + ("\n".join(longform_lines) if longform_lines else "- 아래 확장 축에서 서로 다른 실제 대상을 찾아 쇼츠로 비교한다.")
         + "\n\n[강한 중복 회피]\n"
         "- 같은 장소·대상·사건 재포장 금지. 제목만 바꾸거나 숫자만 바꾼 변주는 중복으로 탈락시킨다.\n"
         "- 아래 과거 소재와 핵심 명사 2개 이상이 겹치면 다른 국가·다른 시대·다른 구조·다른 관측값으로 이동한다.\n"
         + ("\n".join(avoid_lines) if avoid_lines else "- 과거 소재 목록 없음")
         + "\n\n[소재 고갈 방지 확장 축]\n"
-        "- 소재가 부족하면 회차를 멈추지 말고 아래 축에서 아직 다루지 않은 실물 장소형 소재로 확장한다.\n"
-        + ("\n".join(bucket_lines) if bucket_lines else "- 지하·폐쇄시설·고대공학·극한지형·빙하 아래 세계")
+        "- 소재가 부족하면 회차를 멈추지 말고 아직 다루지 않은 실물 소재로 확장한다.\n"
+        "- 생활 물건의 뜻밖의 역할·교통수단의 설계·도시의 디테일·옛 물건·눈에 보이는 자연 현상\n"
+        + "\n".join(bucket_lines)
     )
     asset_lines = []
     for item in asset_candidates:
@@ -510,19 +535,30 @@ def _story_researcher_prompt(context: dict, grounded: bool = True) -> str:
         if asset_lines else
         "[제작 가능 자산 후보]\n- 저장 자산 후보가 없어 기존 검증 소재 방식으로 진행한다."
     )
+    if asset_candidates and compare_stock:
+        asset_block = (
+            "[제작 가능 자산 후보 — 무료 자료와 함께 비교]\n"
+            "- 저장 자산 중 회차에 잘 맞는 소재가 있으면 함께 평가한다. 저장 자산이 있다는 이유만으로 동굴·지하 소재를 선택하지 않는다.\n"
+            "- 목록 밖 소재도 공식 출처와 대상에 정확히 맞는 사용 가능한 무료 화면을 찾을 수 있으면 선택할 수 있다. "
+            "첫 화면의 실제 대상과 답을 보여 주는 장면을 각각 검색어로 명시한다. 무관한 풍경이나 유료 생성이 필요하면 후보에서 제외한다.\n"
+            "- 목록의 소재를 선택했다면 해당 exact_query를 visual_identity.exact_queries 첫 항목에 `exact:<exact_query>` 형태로 정확히 복사한다.\n"
+            + "\n".join(asset_lines)
+        )
     rejected_block = (
         "[직전 재선정에서 제외된 결과]\n"
         + "\n".join(f"- {value}" for value in rejected_selections)
         + "\n- 위 결과를 반복하지 말고 남은 후보 중 하나를 선택한다."
         if rejected_selections else ""
     )
-    return f"""당신은 '이상한 지구기록' 채널의 한국어 Shorts 리서처다. 검증 가능한 자연·과학·숨겨진 장소·역사 미스터리만 조사한다.
+    return f"""당신은 '이상한 지구기록' 채널의 한국어 Shorts 리서처다. 검증 가능한 자연·과학, 생활 속 설계, 도시와 역사 속 실물 미스터리를 찾는다.
 
 [목표]
-- 사람들이 제목만 보고도 "왜? 어떻게?"라고 묻게 되는 소재 1개를 고른다.
+- 배경지식 없이도 첫 장면만 보고 "저건 왜 저렇게 생겼지?"라고 묻게 되는 소재 1개를 고른다.
+- 첫 화면에 실제 대상의 이상한 디테일을 보여 주고, 한 문장의 질문과 쉽게 이해되는 답으로 끝맺을 수 있어야 한다.
+- 이미 익숙한 대상의 몰랐던 쓰임이나 상식과 다른 결과를 우선하고, 동굴·미스터리는 장소의 희귀함이 아니라 장면과 답이 강할 때만 고른다.
 - 최종 JSON을 쓰기 전에 서로 다른 후보를 반드시 8개 만든 뒤 내부에서 비교한다.
 - 후보 평가 과정은 출력하지 말고 최고점 소재 하나만 JSON으로 출력한다.
-- Pexels/Pixabay 무료 스톡에서 실제 대상과 주변 환경을 여러 장면으로 찾을 수 있어야 한다.
+- 저장된 자산 또는 Pexels·Pixabay·Wikimedia 등 무료로 사용할 수 있는 자료에서 실제 대상과 설명 장면을 확보할 수 있어야 한다.
 - 무료 영상 확보성은 필수 조건이지만 재미와 반전보다 먼저 소재를 결정하지 않는다.
 - 최근 사용 소재와 중복하지 않는다: {recent if recent else '없음'}
 - 제목 표현이 달라도 최근 소재와 핵심 대상·사건·관측값이 같으면 중복으로 탈락시킨다.
@@ -540,20 +576,21 @@ def _story_researcher_prompt(context: dict, grounded: bool = True) -> str:
 {performance_block}
 
 [재미 점수 — 후보마다 각 0~5점, 총 30점]
-1. 첫 3초 호기심: 설명을 듣기 전에도 결말이 궁금한가?
-2. 상식 반전: 대부분의 예상과 실제 답이 다른가?
-3. 위험·규모·충격: 거대한 크기, 설명되지 않은 관측, 숨겨진 구조, 역사적 반전 중 하나가 있는가?
-4. 남성 시청자 관심: 과학, 기술, 구조, 탐사, 미스터리 본능을 자극하는가?
-5. 무료 영상 확보: 실제 대상 또는 같은 사건군의 화면을 여러 장면 구할 수 있는가?
-6. 차별성: 최근 소재와 다르고 너무 흔하게 소비된 설명이 아닌가?
+1. 첫 3초 호기심: 첫 화면에서 시청자가 설명 없이도 이상한 점을 알아차리는가?
+2. 상식 반전: 익숙한 대상의 실제 답이 흔한 예상과 다르거나 구체적인 발견이 있는가?
+3. 전달력: 한 문장으로 질문을 제시하고 전문용어 없이 답을 이해시킬 수 있는가?
+4. 대중 공감: 연령·성별에 상관없이 본 적 있거나 무엇인지 바로 알아볼 대상인가?
+5. 무료 영상 확보: 실제 대상, 눈에 보이는 단서, 답을 보여 줄 장면을 구할 수 있는가?
+6. 차별성: 최근 소재의 장소·사건·결론을 반복하지 않으면서도 친숙한가?
 - 총점 24점 이상을 목표로 한다. 모든 후보가 24점 미만이어도 추가 호출하거나 회차를 중단하지 말고, 그중 최고점 후보를 반드시 선택한다.
 - 최종 JSON의 interest_score에는 최고 후보의 실제 합계를 기록한다.
-- selection_reason에는 클릭을 부르는 반전·위험·규모를 한 문장으로 적는다.
+- selection_reason에는 첫 장면의 단서와 시청자가 궁금해할 반전을 한 문장으로 적는다.
 
 [바로 탈락]
 - 단순히 색이 다른 이유, 이름의 유래, 평범한 지형 형성 과정만 설명하는 소재
 - 제목을 읽은 순간 답이 예상되는 교과서형 질문
-- "신비롭다", "놀랍다" 같은 형용사 외에 구체적인 위험·반전·규모가 없는 소재
+- "신비롭다", "놀랍다" 같은 형용사 외에 눈에 보이는 단서나 구체적인 답이 없는 소재
+- 낯선 지명이나 전문용어의 뜻부터 길게 설명해야 첫 장면을 이해할 수 있는 소재
 - 무료 스톡이 많다는 이유만으로 고른 평범한 자연 풍경
 - 동물 중심 소재는 선택하지 마라. 동물이 배경에 등장해도 이야기의 주인공이나 핵심 반전으로 삼지 마라.
 - 이미 너무 유명해 결말까지 알려진 상투적인 미스터리
@@ -569,16 +606,16 @@ def _story_researcher_prompt(context: dict, grounded: bool = True) -> str:
 - 검색을 사용했으면 verification_method는 grounded_search다.
 - visual_plan에는 스토리 비트별 구체적인 영어 검색어를 2~3개 쓴다.
 
-[JSON만 출력]
+[JSON만 출력 — 아래 문구는 형식 예시이며 소재로 복사하지 않는다]
 {{
   "format": "story",
-  "topic": "사막 한가운데 호수가 마르지 않는 이유",
-  "category": "place_nature",
-  "hook_angle": "비가 거의 오지 않는데 호수는 남아 있다",
-  "target_keyword": "desert lake",
-  "core_question": "물은 어디에서 공급되는가",
+  "topic": "익숙한 대상에서 보는 뜻밖의 디테일",
+  "category": "science_mystery",
+  "hook_angle": "첫 화면에서 시청자가 알아볼 구체적인 단서",
+  "target_keyword": "verified subject name",
+  "core_question": "이 디테일에는 어떤 이유가 있을까?",
   "interest_score": 26,
-  "selection_reason": "죽을 수 있는 극한 환경에서 상식과 반대되는 생존 원리가 드러난다",
+  "selection_reason": "첫 장면에 보이는 익숙한 물건의 뜻밖의 역할이 드러난다",
   "facts": [
     {{
       "claim": "검증된 주장",
@@ -588,11 +625,11 @@ def _story_researcher_prompt(context: dict, grounded: bool = True) -> str:
     }}
   ],
   "visual_plan": [
-    {{"beat": "hook", "keywords": ["desert lake aerial", "cracked desert shore"]}}
+    {{"beat": "hook", "keywords": ["verified subject close up", "verified subject visible detail"]}}
   ],
   "visual_identity": {{
-    "exact_queries": ["exact:desert lake", "exact:desert lake aerial"],
-    "safe_fallbacks": ["desert lake aerial", "cracked desert shore"],
+    "exact_queries": ["exact:verified subject name"],
+    "safe_fallbacks": ["verified subject close up", "verified subject operating"],
     "required_exact": true
   }},
   "verification_method": "grounded_search",

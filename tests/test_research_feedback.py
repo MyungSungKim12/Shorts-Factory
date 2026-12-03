@@ -1,5 +1,7 @@
 import sqlite3
+from datetime import datetime, timedelta, timezone
 
+from app.services import performance_store
 from app.services.research_feedback import (
     build_research_feedback,
     topic_duplicate_reason,
@@ -160,3 +162,55 @@ def test_feedback_keeps_upload_history_with_current_average_view_column(tmp_path
 
     assert "체르노빌 거대 레이더" in feedback["avoid_subjects"]
     assert feedback["winning_patterns"][0]["avg_view_percentage"] == 72.5
+
+
+def test_feedback_prefers_one_comparable_conversion_window_only_after_enough_samples(tmp_path):
+    with sqlite3.connect(tmp_path / "videos.sqlite") as db:
+        db.execute(
+            "CREATE TABLE videos (video_id TEXT, date TEXT, title TEXT, topic TEXT, status TEXT)"
+        )
+        db.executemany(
+            "INSERT INTO videos VALUES (?, '20260801', ?, NULL, 'uploaded')",
+            [(f"v{i}", f"주제 {i}") for i in range(9)],
+        )
+    start = datetime(2026, 8, 1, tzinfo=timezone.utc)
+
+    def snapshot(i, age, views, engaged, subscribers):
+        return dict(
+            video_id=f"v{i}", snapshot_at=(start + timedelta(hours=age)).isoformat(),
+            age_hours=age, views=views, engaged_views=engaged, subscribers_gained=subscribers,
+            source_status="complete",
+        )
+
+    performance_store.save_performance_snapshots(tmp_path, [
+        *(snapshot(i, 168, 1000, 200, i) for i in range(7)),
+        snapshot(8, 168, 1000, 1, 1),
+        snapshot(0, 500, 100_000, 80_000, 3),
+        snapshot(7, 48, 1000, 100, 50),
+    ])
+
+    fallback = build_research_feedback(tmp_path)
+
+    assert fallback["winning_patterns"][0]["video_id"] == "v0"
+    assert "age_window" not in fallback["winning_patterns"][0]
+
+    performance_store.save_performance_snapshots(tmp_path, [
+        snapshot(i, 48, 1000, 200, i) for i in range(7)
+    ])
+    early = build_research_feedback(tmp_path)["winning_patterns"][0]
+    assert early["age_window"] == "48h"
+    assert early["subscribers_gained_per_1000_engaged_views"] == 500
+
+    performance_store.save_performance_snapshots(tmp_path, [snapshot(7, 168, 1400, 400, 16)])
+
+    comparable = build_research_feedback(tmp_path)
+
+    winner = comparable["winning_patterns"][0]
+    assert winner["video_id"] == "v7"
+    assert winner["age_window"] == "7d"
+    assert winner["age_window_sample_videos"] == 8
+    assert winner["views"] == 1400
+    assert winner["engaged_views"] == 400
+    assert winner["subscribers_gained_per_1000_engaged_views"] == 40
+    assert all(row["video_id"] != "v8" for row in comparable["winning_patterns"])
+    assert comparable["longform_candidates"][0]["source_video_id"] == "v0"

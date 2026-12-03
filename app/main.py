@@ -127,6 +127,15 @@ def pipeline_status():
     return {"date": today, "run": None, "message": "오늘 실행 기록 없음"}
 
 
+@app.get("/api/shorts-reserve")
+def shorts_reserve_status():
+    """Count available cards without consuming them or exposing raw media."""
+    from app.services.shorts_reserve import ready_cards
+
+    count = len(ready_cards(DATA_DIR))
+    return {"ready": count, "recommended_minimum": 4, "needs_refill": count < 4}
+
+
 @app.get("/api/videos")
 def list_videos(
     page: int = Query(default=1, ge=1),
@@ -286,6 +295,7 @@ def performance_summary():
             "top_videos": [],
             "longform_candidates": [],
             "watch_items": [],
+            "age_windows": {},
             "warnings": [],
             "collection": {},
         }
@@ -310,6 +320,7 @@ def performance_summary():
             else []
         ),
         "watch_items": _performance_watch_items(videos),
+        "age_windows": report.get("age_windows") if isinstance(report.get("age_windows"), dict) else {},
         "warnings": report.get("warnings") if isinstance(report.get("warnings"), list) else [],
         "collection": report.get("collection") if isinstance(report.get("collection"), dict) else {},
     }

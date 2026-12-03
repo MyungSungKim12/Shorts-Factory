@@ -8,7 +8,8 @@ import os
 from pathlib import Path
 
 from app.services.media_probe import ffprobe_path_for, probe_video, validate_sample
-from app.services.media_library import exact_source_matches
+from app.services.media_library import OpeningSourceRejected, exact_source_matches, opening_source_evidence
+from app.services.visual_relevance import ensure_visual_identity
 
 
 def _spoken_title(title: str) -> str:
@@ -40,6 +41,11 @@ def _normalized_text(*values: object) -> str:
     return " ".join(str(value or "").lower() for value in values)
 
 
+def _contains_english_term(text: str, terms: tuple[str, ...]) -> bool:
+    words = " ".join(re.findall(r"[a-z]+", text))
+    return any(f" {term} " in f" {words} " for term in terms)
+
+
 def _intro_visual_mismatch(script: dict, produce: dict) -> bool:
     """Reject obvious stock-footage subject drift before upload.
 
@@ -54,7 +60,6 @@ def _intro_visual_mismatch(script: dict, produce: dict) -> bool:
         else {}
     )
     source_text = _normalized_text(
-        visual_source.get("keyword"),
         visual_source.get("source_url"),
         visual_source.get("subject_evidence"),
         visual_source.get("title"),
@@ -69,7 +74,7 @@ def _intro_visual_mismatch(script: dict, produce: dict) -> bool:
         script.get("description"),
         " ".join(str(tag) for tag in script.get("tags") or []),
     )
-    source_is_animal = any(term in source_text for term in _ANIMAL_VISUAL_TERMS)
+    source_is_animal = _contains_english_term(source_text, _ANIMAL_VISUAL_TERMS)
     story_is_animal = any(term in story_text for term in _ANIMAL_STORY_TERMS)
     fossil_context = any(term in story_text for term in ("화석", "fossil", "고대 생물"))
     live_animal_context = any(
@@ -81,7 +86,27 @@ def _intro_visual_mismatch(script: dict, produce: dict) -> bool:
     return source_is_animal and not story_is_animal and not fossil_context
 
 
-def validate_upload_package(work_dir: Path, ffmpeg_path: str) -> dict:
+def _verified_intro_source(work_dir: Path, visual_source: dict) -> str | None:
+    try:
+        topic = json.loads((work_dir / "topic.json").read_text(encoding="utf-8"))
+        identity = ensure_visual_identity(topic)["visual_identity"]
+    except (OSError, ValueError, TypeError, AttributeError):
+        return None
+    return opening_source_evidence(identity, visual_source)
+
+
+def _same_hook_source(intro: dict, sources: list) -> bool:
+    first = next((shot for shot in sources if isinstance(shot, dict) and shot.get("shot") == 1), {})
+    visual = intro.get("visual_source") or {}
+    return first.get("scene") == intro.get("scene_n") and all(
+        first.get(key) and first[key] == visual.get(key)
+        for key in ("provider", "media_id", "source_url")
+    )
+
+
+def validate_upload_package(
+    work_dir: Path, ffmpeg_path: str, *, require_verified_opening: bool = False,
+) -> dict:
     work_dir = Path(work_dir)
     script_path = work_dir / "script.json"
     produce_path = work_dir / "produce_log.json"
@@ -100,7 +125,18 @@ def validate_upload_package(work_dir: Path, ffmpeg_path: str) -> dict:
     if produce.get("script_sha256") != expected_hash:
         failures.append("script_hash")
 
-    if (produce.get("intro") or {}).get("text") != _spoken_title(script.get("title", "")):
+    intro = produce.get("intro") or {}
+    intro_mode = intro.get("mode")
+    if intro_mode == "hook_narration":
+        first_scene = (script.get("scenes") or [{}])[0]
+        narration = first_scene.get("narration")
+        if not narration or intro.get("text") != narration or intro.get("scene_n") != first_scene.get("n"):
+            failures.append("intro_text")
+        if intro.get("start_sec") != 0 or intro.get("body_start") != 0:
+            failures.append("intro_timing")
+    elif intro_mode is not None:
+        failures.append("intro_mode")
+    elif intro.get("text") != _spoken_title(script.get("title", "")):
         failures.append("intro_text")
 
     cta_log = produce.get("cta") or {}
@@ -133,7 +169,16 @@ def validate_upload_package(work_dir: Path, ffmpeg_path: str) -> dict:
         and not exact_source_matches(source)
     ]
     opening_strategy = visual_relevance.get("opening_strategy")
-    ai_generation = (produce.get("intro") or {}).get("ai_generation") or {}
+    ai_generation = intro.get("ai_generation") or {}
+    strict_opening = require_verified_opening or visual_relevance.get("opening_policy") == "verified_subject"
+    intro_source = intro.get("visual_source") or {}
+    opening_evidence = None
+    if strict_opening:
+        opening_evidence = _verified_intro_source(work_dir, intro_source)
+        if intro_mode == "hook_narration" and not _same_hook_source(intro, sources):
+            opening_evidence = None
+        if not opening_evidence:
+            failures.append(OpeningSourceRejected.code)
     if opening_strategy in {"ai_library", "vertex_veo_image"}:
         required_ai_fields = (
             ai_generation.get("provider") == "vertex_veo",
@@ -144,6 +189,10 @@ def validate_upload_package(work_dir: Path, ffmpeg_path: str) -> dict:
         )
         if not all(required_ai_fields):
             failures.append("ai_opening_provenance")
+        if strict_opening:
+            # A verified reference proves the identity of an original photo,
+            # not what appears in a generated video derived from it.
+            failures.append(OpeningSourceRejected.code)
     controlled_stock_fallback = (
         opening_strategy == "stock_after_veo_failure"
         and ai_generation.get("provider") == "vertex_veo"
@@ -156,7 +205,8 @@ def validate_upload_package(work_dir: Path, ffmpeg_path: str) -> dict:
         and bool(ai_generation.get("exact_media_error"))
     )
     if (
-        visual_relevance.get("required_exact")
+        not strict_opening
+        and visual_relevance.get("required_exact")
         and not exact_sources
         and not controlled_stock_fallback
         and not controlled_exact_fallback
@@ -175,9 +225,15 @@ def validate_upload_package(work_dir: Path, ffmpeg_path: str) -> dict:
         "failures": list(dict.fromkeys(failures)),
         "report": report,
     }
+    if strict_opening:
+        result["opening_evidence"] = opening_evidence
     produce["quality_gate"] = result
     _atomic_json(produce_path, produce)
     if result["failures"]:
+        if OpeningSourceRejected.code in result["failures"]:
+            raise OpeningSourceRejected(
+                "업로드 품질검사 실패: " + ", ".join(result["failures"])
+            )
         raise RuntimeError(
             "업로드 품질검사 실패: " + ", ".join(result["failures"])
         )

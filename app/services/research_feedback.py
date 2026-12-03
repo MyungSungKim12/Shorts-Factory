@@ -4,8 +4,15 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable
+
+from app.services.performance_store import (
+    MIN_COMPARISON_VIDEOS,
+    select_age_window_snapshots,
+    subscribers_per_1000_engaged_views,
+)
 
 
 EVERGREEN_BUCKETS = [
@@ -17,6 +24,8 @@ EVERGREEN_BUCKETS = [
     "위성으로 발견된 지형: 하늘에서 봐야 보이는 원형 구조, 충돌구, 고대 흔적",
     "인간 실험·기술이 남긴 지구 흔적: 자연 핵반응로, 광산, 초대형 장비, 실패한 도시",
 ]
+
+_MIN_ENGAGED_VIEWS_FOR_FEEDBACK = 100
 
 _STOPWORDS = {
     "비밀", "미스터리", "이유", "진실", "기록", "세계", "소재", "구조",
@@ -105,6 +114,38 @@ def _pattern_tags(title: str, topic: str) -> list[str]:
     return tags or ["장소", "반전", "실물 장면"]
 
 
+def _conversion_winners(age_windows: dict, historical_winners: list[dict]) -> list[dict]:
+    by_id = {row["video_id"]: row for row in historical_winners}
+    for window in ("7d", "48h"):
+        comparable = []
+        for row in age_windows.get(window, []):
+            video_id = row["video_id"]
+            if video_id not in by_id or (row.get("engaged_views") or 0) < _MIN_ENGAGED_VIEWS_FOR_FEEDBACK:
+                continue
+            rate = subscribers_per_1000_engaged_views(row)
+            if rate is not None:
+                comparable.append((row, rate))
+        if len(comparable) < MIN_COMPARISON_VIDEOS:
+            continue
+        comparable.sort(key=lambda pair: (-pair[1], -pair[0]["engaged_views"], pair[0]["video_id"]))
+        return [
+            {
+                **by_id[row["video_id"]],
+                "views": row.get("views"),
+                "likes": row.get("likes"),
+                "shares": row.get("shares"),
+                "subscribers_gained": row["subscribers_gained"],
+                "avg_view_percentage": row.get("average_view_percentage"),
+                "engaged_views": row["engaged_views"],
+                "subscribers_gained_per_1000_engaged_views": round(rate, 2),
+                "age_window": window,
+                "age_window_sample_videos": len(comparable),
+            }
+            for row, rate in comparable
+        ]
+    return []
+
+
 def build_research_feedback(
     data_dir: Path,
     *,
@@ -123,16 +164,17 @@ def build_research_feedback(
         return fallback
 
     avoid_subjects: list[str] = []
+    age_windows = {}
     try:
         if not _table_exists(db, "videos"):
             return fallback
         video_columns = _columns(db, "videos")
         if not {"title", "status"}.issubset(video_columns):
             return fallback
-        topic_column = "topic" if "topic" in video_columns else "NULL"
+        topic_column = "v.topic" if "topic" in video_columns else "NULL"
 
         avoid_rows = db.execute(
-            f"SELECT title, {topic_column} FROM videos "
+            f"SELECT v.title, {topic_column} FROM videos v "
             "WHERE status = 'uploaded' ORDER BY date DESC"
         ).fetchall()
         avoid_subjects = _dedupe(
@@ -193,6 +235,8 @@ def build_research_feedback(
             WHERE v.status = 'uploaded'
             """
         ).fetchall()
+        if {"age_hours", "engaged_views", "subscribers_gained", "source_status"}.issubset(snapshot_columns):
+            age_windows = select_age_window_snapshots(db, datetime.now(timezone.utc))
     except sqlite3.OperationalError:
         return {**fallback, "avoid_subjects": avoid_subjects}
     finally:
@@ -240,7 +284,7 @@ def build_research_feedback(
     ]
 
     return {
-        "winning_patterns": winners[:max_winners],
+        "winning_patterns": (_conversion_winners(age_windows, winners) or winners)[:max_winners],
         "longform_candidates": longform_candidates,
         "avoid_subjects": avoid_subjects,
         "evergreen_buckets": EVERGREEN_BUCKETS,

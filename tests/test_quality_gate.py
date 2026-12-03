@@ -5,6 +5,7 @@ import pytest
 
 from app.agents import uploader
 from app.services import quality_gate
+from app.services.media_library import OpeningSourceRejected
 
 
 def _package(tmp_path):
@@ -175,6 +176,101 @@ def test_quality_gate_accepts_logged_stock_fallback_after_veo_failure(
     result = quality_gate.validate_upload_package(tmp_path, "ffmpeg")
 
     assert result["passed"] is True
+
+
+def test_strict_gate_rejects_lunar_intro_despite_logged_exact_failure_and_exact_body(
+    tmp_path, monkeypatch
+):
+    _, produce = _package(tmp_path)
+    (tmp_path / "topic.json").write_text(json.dumps({
+        "visual_identity": {"exact_queries": ["exact: Patomskiy crater", "exact: crater"]},
+    }), encoding="utf-8")
+    produce["visual_relevance"] = {
+        "opening_policy": "verified_subject",
+        "required_exact": True,
+        "opening_strategy": "stock_after_exact_failure",
+    }
+    produce["intro"]["ai_generation"] = {
+        "provider": "vertex_veo", "status": "skipped_unverified_real_subject",
+        "exact_media_error": "required exact Wikimedia media is unavailable",
+    }
+    produce["intro"]["visual_source"] = {
+        "provider": "pexels_video", "media_id": "16090235",
+        "source_url": "https://www.pexels.com/video/lunar-surface-crater-16090235/",
+        "keyword": "Patomskiy crater", "subject_evidence": "Lunar surface crater",
+    }
+    produce["sources"] = [{
+        "provider": "wikimedia_image", "media_id": "File:Patomskiy crater.jpg",
+        "keyword": "Patomskiy crater", "exact_match": True,
+    }]
+    (tmp_path / "produce_log.json").write_text(json.dumps(produce), encoding="utf-8")
+    monkeypatch.setattr(quality_gate, "probe_video", lambda *args: _valid_probe())
+
+    with pytest.raises(OpeningSourceRejected, match="visual_opening_evidence"):
+        quality_gate.validate_upload_package(tmp_path, "ffmpeg")
+
+    saved = json.loads((tmp_path / "produce_log.json").read_text(encoding="utf-8"))
+    assert "visual_opening_evidence" in saved["quality_gate"]["failures"]
+
+
+def test_strict_gate_accepts_curated_reserve_and_hook_narration(tmp_path, monkeypatch):
+    script, produce = _package(tmp_path)
+    (tmp_path / "topic.json").write_text(json.dumps({
+        "target_keyword": "Delicate Arch",
+        "visual_identity": {"exact_queries": ["exact: Delicate Arch"]},
+    }), encoding="utf-8")
+    produce["visual_relevance"] = {"required_exact": True, "opening_strategy": "curated_reserve"}
+    produce["intro"].update({
+        "mode": "hook_narration", "scene_n": 1, "start_sec": 0, "body_start": 0,
+        "text": script["scenes"][0]["narration"],
+        "visual_source": {
+            "provider": "curated_reserve", "media_id": "delicate-arch", "license": "Public domain",
+            "subject_evidence": "Delicate Arch", "verified_subject": True,
+            "keyword": "Delicate Arch", "exact_match": True,
+            "source_url": "https://www.nps.gov/arch/planyourvisit/delicate-arch.htm",
+        },
+    })
+    produce["sources"] = [{"scene": 1, "shot": 1, **produce["intro"]["visual_source"]}]
+    (tmp_path / "produce_log.json").write_text(json.dumps(produce), encoding="utf-8")
+    monkeypatch.setattr(quality_gate, "probe_video", lambda *args: _valid_probe())
+
+    assert quality_gate.validate_upload_package(tmp_path, "ffmpeg", require_verified_opening=True)["passed"]
+
+
+def test_strict_hook_gate_rejects_proven_intro_metadata_for_a_different_first_shot(
+    tmp_path, monkeypatch
+):
+    script, produce = _package(tmp_path)
+    (tmp_path / "topic.json").write_text(json.dumps({
+        "visual_identity": {"exact_queries": ["exact: airplane window breather hole"]},
+    }), encoding="utf-8")
+    proven_source = {
+        "provider": "pexels_video", "media_id": "123",
+        "source_url": "https://www.pexels.com/video/airplane-window-with-a-breather-hole-123/",
+    }
+    produce["intro"].update({
+        "mode": "hook_narration", "scene_n": 1, "start_sec": 0, "body_start": 0,
+        "text": script["scenes"][0]["narration"], "visual_source": proven_source,
+    })
+    produce["sources"] = [{
+        "scene": 1, "shot": 1, "provider": "pexels_video", "media_id": "456",
+        "source_url": "https://www.pexels.com/video/generic-airplane-window-456/",
+    }, {"scene": 1, "shot": 2, **proven_source}]
+    (tmp_path / "produce_log.json").write_text(json.dumps(produce), encoding="utf-8")
+    monkeypatch.setattr(quality_gate, "probe_video", lambda *args: _valid_probe())
+
+    with pytest.raises(OpeningSourceRejected):
+        quality_gate.validate_upload_package(tmp_path, "ffmpeg", require_verified_opening=True)
+
+
+def test_quality_gate_rejects_hook_narration_that_repeats_title(tmp_path, monkeypatch):
+    _, produce = _package(tmp_path)
+    produce["intro"].update(mode="hook_narration", scene_n=1, start_sec=0, body_start=0)
+    (tmp_path / "produce_log.json").write_text(json.dumps(produce), encoding="utf-8")
+    monkeypatch.setattr(quality_gate, "probe_video", lambda *args: _valid_probe())
+
+    with pytest.raises(RuntimeError, match="intro_text"):
+        quality_gate.validate_upload_package(tmp_path, "ffmpeg")
 
 
 def test_quality_gate_rejects_unrelated_visual_fallback(tmp_path, monkeypatch):

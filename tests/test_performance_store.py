@@ -247,3 +247,65 @@ def test_report_uses_latest_mature_medians_and_warns_for_small_groups(tmp_path):
             "median_average_view_percentage": 75.0,
         }
     ]
+
+
+def test_age_windows_use_nearby_owner_snapshots_and_report_missing_coverage(tmp_path):
+    for video_id, age in {"a": 240, "b": 120, "c": 55, "d": 40, "e": 24, "f": 300}.items():
+        _seed_video(tmp_path, video_id, uploaded_at=(NOW - timedelta(hours=age)).isoformat())
+    store.capture_video_features(tmp_path, captured_at=NOW)
+
+    def sample(video_id, current_age, age, engaged, gained, *, public_only=False):
+        at = (NOW - timedelta(hours=current_age - age)).isoformat()
+        return _performance_row(
+            video_id, at, 50_000, age_hours=age, engaged_views=engaged,
+            subscribers_gained=gained, source_status="public_only" if public_only else "complete",
+        )
+
+    store.save_performance_snapshots(tmp_path, [
+        sample("a", 240, 40, 100, 1),
+        sample("a", 240, 48, None, None, public_only=True),
+        sample("a", 240, 55, 400, 4),
+        sample("a", 240, 167, 800, 6),
+        sample("a", 240, 240, 80_000, 600),
+        sample("b", 120, 42, 200, 1),
+        sample("b", 120, 54, 600, 10),
+        sample("c", 55, 47, 0, 0),
+        sample("d", 40, 39, None, None, public_only=True),
+        sample("e", 24, 24, 900, 20),
+        sample("f", 300, 61, 900, 20),
+        sample("f", 300, 193, 1600, 20),
+    ])
+
+    comparison = store.build_performance_report(tmp_path, NOW)["age_windows"]
+
+    assert comparison["stayed_to_watch"] == {"available": False, "value": None}
+    early = comparison["windows"]["48h"]
+    assert (early["eligible_videos"], early["sample_videos"]) == (5, 4)
+    assert (early["engaged_views_videos"], early["subscriber_conversion_videos"]) == (3, 2)
+    assert early["median_engaged_views"] == 200
+    assert early["subscribers_gained_per_1000_engaged_views"] == 8.33
+    assert early["median_subscribers_gained_per_1000_engaged_views"] == 7.5
+    assert early["conversion_sample_sufficient"] is False
+    assert [row["video_id"] for row in early["top_videos"]] == ["a", "b", "c"]
+    assert [row["age_hours"] for row in early["top_videos"]] == [55, 42, 47]
+    assert early["top_videos"][2]["subscribers_gained_per_1000_engaged_views"] is None
+    assert early["groups"]["category"][0]["subscriber_conversion_videos"] == 2
+
+    week = comparison["windows"]["7d"]
+    assert (week["eligible_videos"], week["sample_videos"]) == (2, 1)
+    assert week["median_engaged_views"] == 800
+    assert week["subscribers_gained_per_1000_engaged_views"] == 7.5
+
+
+def test_age_window_keeps_unknown_subscriber_count_null(tmp_path):
+    _seed_video(tmp_path, uploaded_at=(NOW - timedelta(hours=50)).isoformat())
+    store.capture_video_features(tmp_path, captured_at=NOW)
+    store.save_performance_snapshots(tmp_path, [
+        _performance_row("v1", NOW.isoformat(), 1000, age_hours=50, subscribers_gained=None),
+    ])
+
+    early = store.build_performance_report(tmp_path, NOW)["age_windows"]["windows"]["48h"]
+
+    assert early["engaged_views_videos"] == 1
+    assert early["subscriber_conversion_videos"] == 0
+    assert early["subscribers_gained_per_1000_engaged_views"] is None

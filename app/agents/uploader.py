@@ -74,6 +74,7 @@ def _description_with_wikimedia_credits(
     base = str(description or "").rstrip()
     credits: list[str] = []
     nasa_credits: list[str] = []
+    reserve_credits: list[str] = []
     seen_urls: set[str] = set()
 
     for raw in sources or []:
@@ -106,14 +107,29 @@ def _description_with_wikimedia_credits(
             candidate_sections.append(
                 "자료 출처 (NASA)\n" + "\n".join([*nasa_credits, credit])
             )
+        elif provider == "curated_reserve":
+            title = str(raw.get("asset_title") or raw.get("subject_evidence") or "영상 자료").strip()
+            attribution = str(raw.get("attribution") or "").strip()
+            license_name = str(raw.get("license") or "").strip()
+            credit = f"- {title} — {attribution} / {license_name} (화면용 편집)\n  {source_url}"
+            candidate_sections = []
+            if credits:
+                candidate_sections.append("자료 출처 (Wikimedia Commons)\n" + "\n".join(credits))
+            if nasa_credits:
+                candidate_sections.append("자료 출처 (NASA)\n" + "\n".join(nasa_credits))
         else:
             continue
+        curated = [*reserve_credits, credit] if provider == "curated_reserve" else reserve_credits
+        if curated:
+            candidate_sections.append("자료 출처 (사전 검증 자료)\n" + "\n".join(curated))
         section = "\n\n".join(candidate_sections)
         combined = f"{base}\n\n{section}" if base else section
         if len(combined) > max_length:
             continue
         if provider == "wikimedia_image":
             credits.append(credit)
+        elif provider == "curated_reserve":
+            reserve_credits.append(credit)
         else:
             nasa_credits.append(credit)
         seen_urls.add(source_url)
@@ -123,6 +139,8 @@ def _description_with_wikimedia_credits(
         sections.append("자료 출처 (Wikimedia Commons)\n" + "\n".join(credits))
     if nasa_credits:
         sections.append("자료 출처 (NASA)\n" + "\n".join(nasa_credits))
+    if reserve_credits:
+        sections.append("자료 출처 (사전 검증 자료)\n" + "\n".join(reserve_credits))
     if not sections:
         return base
     section = "\n\n".join(sections)
