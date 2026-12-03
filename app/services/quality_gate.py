@@ -9,6 +9,7 @@ from pathlib import Path
 
 from app.services.media_probe import ffprobe_path_for, probe_video, validate_sample
 from app.services.media_library import OpeningSourceRejected, exact_source_matches, opening_source_evidence
+from app.services.shorts_visual_quality import VisualDiversityRejected, visual_quality_failures
 from app.services.visual_relevance import ensure_visual_identity
 
 
@@ -219,6 +220,15 @@ def validate_upload_package(
         failures.append("visual_unrelated_fallback")
     if _intro_visual_mismatch(script, produce):
         failures.append("visual_intro_mismatch")
+    visual_failures = []
+    if visual_relevance.get("source_manifest_version") == 1 or (
+        strict_opening and intro_mode == "hook_narration"
+    ):
+        body_duration = max(0.0, float(report.get("duration") or 0) - float(cta_log.get("audio_duration") or 0))
+        visual_failures = visual_quality_failures(
+            [source for source in sources if isinstance(source, dict)], body_duration
+        )
+        failures.extend(visual_failures)
 
     result = {
         "passed": not failures,
@@ -234,6 +244,8 @@ def validate_upload_package(
             raise OpeningSourceRejected(
                 "업로드 품질검사 실패: " + ", ".join(result["failures"])
             )
+        if visual_failures:
+            raise VisualDiversityRejected("업로드 품질검사 실패: " + ", ".join(result["failures"]))
         raise RuntimeError(
             "업로드 품질검사 실패: " + ", ".join(result["failures"])
         )

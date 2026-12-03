@@ -12,6 +12,8 @@ from PIL import Image
 
 from app.models import validate_script, validate_topic
 from app.services.research_feedback import topic_duplicate_reason
+from app.services.shorts_visual_quality import VisualDiversityRejected
+from app.services.story_rejections import mark_rejected_story, rejected_story_keys, story_keys
 
 CATALOG_PATH = Path(__file__).resolve().parents[2] / "config" / "shorts_reserve.json"
 _ID = re.compile(r"[a-z0-9][a-z0-9-]{0,63}\Z")
@@ -131,8 +133,8 @@ def _verified_media(data_dir: Path, card: dict) -> list[tuple[Path, dict]]:
             "exact_match": True, "verified_subject": True, "keyword": subject,
             "width": width, "height": height, "fallback": False,
         }))
-    if len(media) < 2:
-        raise ReserveUnavailable("reserve requires two distinct proof visuals")
+    if len(media) < 4:
+        raise ReserveUnavailable("reserve requires four distinct proof visuals")
     return media
 
 
@@ -179,6 +181,7 @@ def ready_cards(data_dir: Path, *, run_id: str | None = None) -> list[dict]:
     if not candidates:
         return []
     titles, claimed = _used(Path(data_dir), run_id)
+    delayed = rejected_story_keys(Path(data_dir))
     ready = []
     for item in candidates:
         try:
@@ -187,6 +190,7 @@ def ready_cards(data_dir: Path, *, run_id: str | None = None) -> list[dict]:
                 card["id"] in claimed or card["script"]["title"] in titles
                 or card["topic"]["topic"] in titles
                 or topic_duplicate_reason(card["topic"], sorted(titles))
+                or story_keys(card["topic"]) & delayed
             ):
                 continue
             _verified_media(data_dir, card)
@@ -210,22 +214,28 @@ def can_use_reserve(error: Exception) -> bool:
         return isinstance(error, (RuntimeError, ValueError))
     from app.services.media_library import OpeningSourceRejected
     from app.agents.writer import StoryScriptUnavailable
-    return isinstance(error, (OpeningSourceRejected, StoryScriptUnavailable, ReserveUnavailable)) or (
+    return isinstance(error, (OpeningSourceRejected, StoryScriptUnavailable, ReserveUnavailable,
+                              VisualDiversityRejected)) or (
         isinstance(error, RuntimeError) and "daily quota" in str(error).lower()
     )
 
 
+def is_subject_rejection(error: Exception) -> bool:
+    from app.services.media_library import OpeningSourceRejected
+    from app.agents.writer import StoryScriptUnavailable
+    return isinstance(error, (OpeningSourceRejected, StoryScriptUnavailable, VisualDiversityRejected))
+
+
 def prepare_with_reserve(data_dir: Path, staging: Path, run_id: str, build) -> tuple[Path, dict]:
-    """Try normal production once, then up to two independently vetted cards."""
+    """Skip failed topics; try at most two curated cards and one other normal candidate."""
     try:
         return staging, build(staging, None)
     except Exception as error:
         if not can_use_reserve(error):
             raise
         last = error
+    retry_new_subject = is_subject_rejection(last) and mark_rejected_story(data_dir, staging)
     cards = ready_cards(data_dir, run_id=run_id)
-    if not cards:
-        raise last
     for n, card in enumerate(cards[:2], 1):
         target = staging.with_name(f"{staging.name}-reserve-{n}")
         install_card(card, target)
@@ -235,4 +245,14 @@ def prepare_with_reserve(data_dir: Path, staging: Path, run_id: str, build) -> t
             if not can_use_reserve(error):
                 raise
             last = error
+            if is_subject_rejection(error):
+                mark_rejected_story(data_dir, target)
+    if retry_new_subject:
+        target = staging.with_name(f"{staging.name}-reselect")
+        try:
+            return target, build(target, None)
+        except Exception as error:
+            if is_subject_rejection(error):
+                mark_rejected_story(data_dir, target)
+            raise
     raise last

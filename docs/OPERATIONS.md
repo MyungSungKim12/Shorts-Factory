@@ -412,6 +412,10 @@ ssh -i "D:\ms\ssh-key-2026-07-10.key" ubuntu@168.107.15.146 "tail -40 shorts-fac
 ssh -i "D:\ms\ssh-key-2026-07-10.key" ubuntu@168.107.15.146 "cd shorts-factory-be && python3 -c \"import json; r=json.load(open('data/reports/performance_latest.json',encoding='utf-8')); print(r['collection']); print(r['summary'])\""
 ```
 
+## 쇼츠 원본 반복 방지
+
+본문 25초 이상 쇼츠는 고유 원본 4개 이상, 사진별 본문 점유율 최대 25%, 두 원본 교대 반복 없음이 기준이다. 이 검사를 내레이션 생성 전과 실제 합성 시간, 업로드 직전에 적용한다. 예비 카드도 동일 기준이라 사진 두 장만 있는 예전 예비 카드는 더 이상 선택되지 않는다. 유효한 예비 카드가 없으면 최근 실패 대상으로 기록한 뒤 새 후보를 한 번만 더 시도한다.
+
 ## 원복
 
 분석 기능을 중지할 때는 crontab에서 `scripts/collect_performance.py` 행 하나만 제거한다. 분석 테이블은 기존 `videos` 테이블과 분리되어 있으므로 자동 제작·업로드 설정이나 작업 파일을 복원할 필요가 없다. 분석 토큰을 폐기하려면 서버와 로컬의 `credentials/analytics_token.json`만 삭제하고 Google 계정의 앱 접근 권한을 취소한다.

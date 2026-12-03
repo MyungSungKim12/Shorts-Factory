@@ -230,11 +230,31 @@ def test_strict_gate_accepts_curated_reserve_and_hook_narration(tmp_path, monkey
             "source_url": "https://www.nps.gov/arch/planyourvisit/delicate-arch.htm",
         },
     })
-    produce["sources"] = [{"scene": 1, "shot": 1, **produce["intro"]["visual_source"]}]
+    produce["sources"] = [{"scene": 1, "shot": 1, "duration_sec": 15.5,
+                           **produce["intro"]["visual_source"]}]
+    produce["sources"].extend({
+        "scene": n, "shot": n, "duration_sec": 15.5,
+        "provider": "pexels_photo", "media_id": f"arch-view-{n}",
+    } for n in (2, 3, 4))
     (tmp_path / "produce_log.json").write_text(json.dumps(produce), encoding="utf-8")
     monkeypatch.setattr(quality_gate, "probe_video", lambda *args: _valid_probe())
 
     assert quality_gate.validate_upload_package(tmp_path, "ffmpeg", require_verified_opening=True)["passed"]
+
+
+def test_upload_gate_rejects_repeated_pair_even_with_valid_video_and_audio(tmp_path, monkeypatch):
+    from app.services.shorts_visual_quality import VisualDiversityRejected
+
+    _, produce = _package(tmp_path)
+    produce["visual_relevance"] = {"source_manifest_version": 1}
+    produce["sources"] = [
+        {"provider": "pexels_photo", "media_id": "A" if n % 2 else "B", "duration_sec": 6.2}
+        for n in range(10)
+    ]
+    (tmp_path / "produce_log.json").write_text(json.dumps(produce), encoding="utf-8")
+    monkeypatch.setattr(quality_gate, "probe_video", lambda *args: _valid_probe())
+    with pytest.raises(VisualDiversityRejected, match="visual_repeated_pair"):
+        quality_gate.validate_upload_package(tmp_path, "ffmpeg")
 
 
 def test_strict_hook_gate_rejects_proven_intro_metadata_for_a_different_first_shot(

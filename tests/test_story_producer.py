@@ -515,28 +515,28 @@ def test_spoken_intro_never_cuts_a_title_mid_phrase():
     assert story_producer._spoken_intro(title) == title
 
 
-def test_still_image_filter_has_motion_without_ranking_bands():
+def test_still_image_filter_has_fixed_framing_without_ranking_bands():
     vf = story_producer.visual_filter("shot.jpg", duration=3.0)
-    assert "zoompan" in vf
-    assert "1080x1330" in vf
+    assert "zoompan" not in vf
+    assert "crop=1080:1330" in vf
     assert "pad=1080:1920:0:260:black" in vf
     assert "setsar=1" in vf
 
 
 def test_video_filter_is_full_frame_vertical():
     vf = story_producer.visual_filter("shot.mp4", duration=3.0)
-    assert "scale=1124:1383" in vf
+    assert "scale=1080:1330" in vf
     assert "crop=1080:1330" in vf
     assert "pad=1080:1920:0:260:black" in vf
     assert "setsar=1" in vf
     assert "zoompan" not in vf
 
 
-def test_video_motion_alternates_by_shot_index():
+def test_video_does_not_add_motion_by_shot_index():
     first = story_producer.visual_filter("shot.mp4", 2.5, motion_index=0)
     second = story_producer.visual_filter("shot.mp4", 2.5, motion_index=1)
-    assert "scale=1124:1383" in first
-    assert first != second
+    assert "scale=1080:1330" in first
+    assert first == second
     assert "crop=1080:1330" in first
     assert "crop=1080:1330" in second
 
@@ -576,7 +576,7 @@ def test_exact_landscape_image_can_preserve_full_composition():
     assert "boxblur" in vf
     assert "overlay" in vf
     assert "pad=1080:1920:0:260:black" in vf
-    assert "zoompan" in vf
+    assert "zoompan" not in vf
 
 
 def test_tts_summary_reports_mixed_provider():

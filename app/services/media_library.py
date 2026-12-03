@@ -751,8 +751,7 @@ async def fetch_story_media(
                     rejected_candidates += 1
                     continue
                 elif (
-                    not exact
-                    and candidate.provider != "wikimedia_image"
+                    candidate.provider != "wikimedia_image"
                     and not stock_candidate_matches(keyword, candidate)
                 ):
                     rejected_candidates += 1

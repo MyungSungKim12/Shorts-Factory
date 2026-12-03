@@ -20,10 +20,10 @@ def _catalog(tmp_path, monkeypatch):
         folder = tmp_path / "media" / "shorts_reserve" / identifier
         folder.mkdir(parents=True)
         assets = []
-        for i in (1, 2):
+        for i in (1, 2, 3, 4):
             filename = f"shot-{i}.jpg"
             file = folder / filename
-            Image.new("RGB", (320, 320), (70 * i, 15, 128)).save(file)
+            Image.new("RGB", (320, 320), (50 * i, 15, 128)).save(file)
             assets.append({
                 "filename": filename, "sha256": hashlib.sha256(file.read_bytes()).hexdigest(),
                 "license": "Public domain", "credit": "USGS",
@@ -70,7 +70,7 @@ def test_only_unused_and_intact_reserve_is_ready(tmp_path, monkeypatch):
     reserve.install_card(first[0], work)
     raw = json.loads((work/"topic.json").read_text(encoding="utf-8"))
     assert raw["verification_method"] == "verified_cache"
-    assert len(reserve.load_reserve_media(tmp_path, raw)) == 2
+    assert len(reserve.load_reserve_media(tmp_path, raw)) == 4
     assert [card["id"] for card in reserve.ready_cards(tmp_path)] == ["subject-1"]
     assert [card["id"] for card in reserve.ready_cards(tmp_path, run_id=work.name)] == ["subject-0","subject-1"]
     path = tmp_path / "media" / "shorts_reserve" / entries[1]["id"] / "shot-1.jpg"
@@ -109,6 +109,28 @@ def test_bad_opening_uses_next_vetted_card(tmp_path, monkeypatch):
     path, quality = reserve.prepare_with_reserve(tmp_path, tmp_path / "stage", "20261127-3", build)
     assert path.name.endswith("-reserve-2")
     assert quality["passed"] and tries == [None, "subject-0", "subject-1"]
+
+
+def test_failed_subject_is_excluded_before_retrying_another_candidate(tmp_path, monkeypatch):
+    from app.services.story_rejections import rejected_story_keys
+    from app.services.shorts_visual_quality import VisualDiversityRejected
+
+    monkeypatch.setattr(reserve, "ready_cards", lambda *a, **kw: [])
+    retries = []
+
+    def build(path, card):
+        retries.append(path.name)
+        assert card is None
+        if len(retries) == 1:
+            path.mkdir(parents=True)
+            (path / "topic.json").write_text(json.dumps({"target_keyword": "failed subject"}))
+            raise VisualDiversityRejected("same two shots")
+        assert "failed-subject" in rejected_story_keys(tmp_path)
+        return {"passed": True}
+
+    target, result = reserve.prepare_with_reserve(tmp_path, tmp_path / "staging" / "first", "20261203-4", build)
+    assert retries == ["first", "first-reselect"]
+    assert target.name == "first-reselect" and result["passed"]
 
 
 def test_just_in_time_quota_uses_local_reserve_before_upload(tmp_path, monkeypatch):

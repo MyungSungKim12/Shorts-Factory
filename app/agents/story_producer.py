@@ -31,6 +31,7 @@ from app.services.media_probe import shorts_max_duration
 from app.services.narration_tempo import story_playback_tempo
 from app.services.process_runner import run_checked
 from app.services.shorts_reserve import load_reserve_media
+from app.services.shorts_visual_quality import require_visual_quality
 from app.services.temp_cleanup import mark_temp_owner
 from app.services.tts import TTSResult, synthesize
 from app.services import shorts_chirp
@@ -617,51 +618,22 @@ def visual_filter(
     motion_index: int = 0,
     brighten: bool = False,
 ) -> str:
-    """세로 전체화면 영상 또는 정지 이미지 모션 필터를 만든다."""
+    """고정 구도만 적용한다. 원본 영상의 움직임은 유지한다."""
     overlay = ",drawbox=color=black@0.35:t=fill" if darken else ""
     tone = ",eq=brightness=0.06:gamma=1.15" if brighten else ""
     pad = ",pad=1080:1920:0:260:black"
-    if str(media_file).lower().endswith((".jpg", ".jpeg", ".png", ".webp")):
-        frames = max(1, round(duration * 30))
-        progress = f"on/{max(1, frames - 1)}"
-        motion = motion_index % 3
-        if motion == 1:
-            x_expr = f"(iw-iw/zoom)*({progress})"
-            y_expr = "ih/2-(ih/zoom/2)"
-        elif motion == 2:
-            x_expr = "iw/2-(iw/zoom/2)"
-            y_expr = f"(ih-ih/zoom)*({progress})"
-        else:
-            x_expr = "iw/2-(iw/zoom/2)"
-            y_expr = "ih/2-(ih/zoom/2)"
-        if preserve_full:
-            return (
-                "[0:v]split=2[bgsrc][fgsrc];"
-                "[bgsrc]scale=1080:1330:force_original_aspect_ratio=increase,"
-                "crop=1080:1330,boxblur=luma_radius=28:luma_power=2[bg];"
-                "[fgsrc]scale=1080:1330:force_original_aspect_ratio=decrease[fg];"
-                "[bg][fg]overlay=(W-w)/2:(H-h)/2,"
-                "zoompan=z='min(zoom+0.0003,1.03)':"
-                f"x='{x_expr}':y='{y_expr}':"
-                f"d={frames}:s=1080x1330:fps=30{overlay}{tone}{pad},setsar=1,format=yuv420p[vout]"
-            )
+    if preserve_full and str(media_file).lower().endswith((".jpg", ".jpeg", ".png", ".webp")):
         return (
-            "scale=1200:1478:force_original_aspect_ratio=increase,"
-            "crop=1200:1478,"
-            "zoompan=z='min(zoom+0.0008,1.08)':"
-            f"x='{x_expr}':y='{y_expr}':"
-            f"d={frames}:s=1080x1330:fps=30{overlay}{tone}{pad},setsar=1,format=yuv420p"
+            "[0:v]split=2[bgsrc][fgsrc];"
+            "[bgsrc]scale=1080:1330:force_original_aspect_ratio=increase,"
+            "crop=1080:1330,boxblur=luma_radius=28:luma_power=2[bg];"
+            "[fgsrc]scale=1080:1330:force_original_aspect_ratio=decrease[fg];"
+            "[bg][fg]overlay=(W-w)/2:(H-h)/2,"
+            f"fps=30{overlay}{tone}{pad},setsar=1,format=yuv420p[vout]"
         )
-    seconds = max(0.1, float(duration))
-    x_expr = (
-        f"44*t/{seconds:.3f}"
-        if motion_index % 2 == 0
-        else f"44*(1-t/{seconds:.3f})"
-    )
     return (
-        "scale=1124:1383:force_original_aspect_ratio=increase,"
-        "crop=1124:1383,"
-        f"crop=1080:1330:x='{x_expr}':y=26,fps=30{overlay}{tone}{pad},"
+        "scale=1080:1330:force_original_aspect_ratio=increase,"
+        f"crop=1080:1330,fps=30{overlay}{tone}{pad},"
         "setsar=1,format=yuv420p"
     )
 
@@ -780,6 +752,71 @@ def _resolve_story_media(
     reused_metadata = dict(last_metadata)
     reused_metadata.update({"fallback": True, "reused_previous": True})
     return last_media, reused_metadata, False
+
+
+def _source_metadata(media: Path, metadata: dict) -> dict:
+    with media.open("rb") as file:
+        digest = hashlib.file_digest(file, "sha256").hexdigest()
+    kind = "image" if media.suffix.lower() in {".jpg", ".jpeg", ".png", ".webp"} else "video"
+    return {**metadata, "kind": kind, "content_sha256": digest}
+
+
+async def _collect_story_visuals(scenes, scene_queries, tmp_path, first_media, first_metadata, used_ids):
+    """Download shot-specific material once, before generating speech or frames."""
+    by_scene = {}
+    if first_media is not None and first_metadata.get("media_id"):
+        used_ids.add(f"{first_metadata['provider']}:{first_metadata['media_id']}")
+    for scene_index, scene in enumerate(scenes):
+        number = scene["n"]
+        choices = []
+        if scene_index == 0 and first_media is not None:
+            choices.append((first_media, _source_metadata(first_media, first_metadata)))
+        queries = scene_queries.get(number, scene.get("visuals", []))
+        shot_count = min(2, len(_scene_shots(scene)))
+        for index in range(len(choices), shot_count):
+            rotated = queries[index:] + queries[:index]
+            media, metadata = await fetch_story_media(
+                rotated[:3], tmp_path / f"media-{scene_index:02d}-{index}", used_ids
+            )
+            if media is not None:
+                choices.append((media, _source_metadata(media, metadata)))
+        by_scene[number] = choices
+    return by_scene
+
+
+def _plan_visuals(scenes, durations, first_choices, reserve):
+    timeline = []
+    previous = None
+    for scene in scenes:
+        choices = first_choices.get(scene["n"], [])
+        shots = _scene_shots(scene, durations[scene["n"]])
+        for idx, shot in enumerate(shots):
+            if reserve:
+                selected = reserve[len(timeline) % len(reserve)]
+            elif choices:
+                selected = choices[idx * len(choices) // len(shots)]
+            elif previous is not None:
+                selected = (previous[0], {**previous[1], "fallback": True, "reused_previous": True})
+            else:
+                selected = (None, {"provider": "black_bg", "fallback": True})
+            media, metadata = selected
+            if media is not None:
+                previous = selected
+            timeline.append((shot, media, metadata))
+    return timeline
+
+
+def _visual_rows(timeline, ai_metadata=None, ai_limit=0.0):
+    rows = []
+    for n, (shot, _, metadata) in enumerate(timeline, 1):
+        ai, rest = _opening_segment_durations(
+            shot["duration_sec"], n == 1 and ai_metadata is not None, ai_limit
+        )
+        if ai > 0:
+            rows.append({"scene": shot["scene_n"], "shot": 0, "duration_sec": ai, **ai_metadata})
+        if rest > 0 or n == 1:
+            rows.append({"scene": shot["scene_n"], "shot": n, "duration_sec": rest, **metadata})
+    return rows
 
 
 def _encode_visual(
@@ -1312,6 +1349,25 @@ async def run_story_producer(
             opening_evidence = opening_source_evidence(identity, first_metadata)
             if first_media is None or not opening_evidence:
                 raise OpeningSourceRejected()
+        prepared_reserve = [(media, _source_metadata(media, metadata)) for media, metadata in reserve_media]
+        visual_choices = {} if prepared_reserve else await _collect_story_visuals(
+            scenes, scene_queries, tmp_path, first_media, first_metadata, used_ids
+        )
+        try:
+            max_ai_duration = float(os.getenv("VEO_OPENING_MAX_SEC", "3.0"))
+        except ValueError:
+            max_ai_duration = 3.0
+        ai_media = opening_source["ai_media"]
+        ai_metadata = None
+        if ai_media is not None:
+            generation = opening_source["ai_generation"] or {}
+            ai_metadata = _source_metadata(ai_media, {
+                "provider": "vertex_veo", "media_id": generation.get("asset_id"),
+            })
+        planned_durations = {scene["n"]: float(scene["duration_sec"]) for scene in scenes}
+        planned_visuals = _plan_visuals(scenes, planned_durations, visual_choices, prepared_reserve)
+        require_visual_quality(_visual_rows(planned_visuals, ai_metadata, max_ai_duration),
+                               sum(planned_durations.values()))
         cta_plan = build_story_cta_plan(script)
         cta_text = cta_plan["text"]
         jobs = {scene["n"]: _tts_text(scene["narration"]) for scene in scenes}
@@ -1361,39 +1417,22 @@ async def run_story_producer(
         intro_audio_duration = audio_durations[hook["n"]]
 
         safe_print("  → 무료 미디어 선별 및 2~4초 샷 생성 중...")
-        sources = []
         scene_videos = []
         global_shot_n = 0
         last_media = None
         last_metadata = {}
-        try:
-            max_ai_duration = float(os.getenv("VEO_OPENING_MAX_SEC", "3.0"))
-        except ValueError:
-            max_ai_duration = 3.0
-        ai_media = opening_source["ai_media"]
+        actual_visuals = _plan_visuals(scenes, scene_durations, visual_choices, prepared_reserve)
+        sources = _visual_rows(actual_visuals, ai_metadata, max_ai_duration)
+        require_visual_quality(sources, body_duration)
+        allocated = iter(actual_visuals)
         if opening_source["ai_generation"] is not None:
             opening_source["ai_generation"]["used_duration_sec"] = 0.0
         for scene in scenes:
             shots = _scene_shots(scene, scene_durations[scene["n"]])
             visual_clips = []
-            for local_index, shot in enumerate(shots, start=1):
+            for _ in shots:
                 global_shot_n += 1
-                if reserve_media:
-                    media, metadata = reserve_media[(global_shot_n - 1) % len(reserve_media)]
-                elif global_shot_n == 1 and first_media is not None:
-                    media, metadata = first_media, first_metadata
-                elif required_media is not None and local_index == 1 and scene.get("role") == "close":
-                    media = required_media
-                    metadata = {**required_metadata, "reused_exact_asset": True}
-                else:
-                    media, metadata = await fetch_story_media(
-                        scene_queries.get(scene["n"], [shot["keyword"]]),
-                        tmp_path / f"media-{global_shot_n:03d}",
-                        used_ids,
-                    )
-                    media, metadata, _ = _resolve_story_media(
-                        media, metadata, last_media, last_metadata
-                    )
+                shot, media, metadata = next(allocated)
                 if media is None:
                     media = tmp_path / f"fallback-{global_shot_n:03d}.jpg"
                     _create_fallback_image(media, scene["n"])
@@ -1420,12 +1459,6 @@ async def run_story_producer(
                         motion_index=global_shot_n - 1,
                     )
                     visual_clips.append(clip)
-                sources.append({
-                    "scene": scene["n"],
-                    "shot": global_shot_n,
-                    "duration_sec": shot["duration_sec"],
-                    **metadata,
-                })
 
             scene_visual = tmp_path / f"scene-visual-{scene['n']:02d}.mp4"
             _concat_files(visual_clips, scene_visual, ffmpeg_path, tmp_path)
@@ -1552,6 +1585,7 @@ async def run_story_producer(
         "sources": sources,
         "visual_relevance": {
             **build_visual_relevance(identity, sources, scene_queries),
+            "source_manifest_version": 1,
             "opening_strategy": opening_source["strategy"],
             **({"opening_policy": "verified_subject"} if strict_opening else {}),
         },

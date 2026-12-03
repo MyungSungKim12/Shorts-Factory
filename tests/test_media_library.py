@@ -639,6 +639,22 @@ def test_fetch_prefers_matching_saved_ai_image_before_external_stock(tmp_path, m
     assert meta["ai_generated"] is True
 
 
+def test_exact_search_does_not_use_unrelated_stock_when_commons_is_empty(tmp_path, monkeypatch):
+    wrong = media_library.MediaCandidate(
+        provider="pexels_video", media_id="456", source_url="https://www.pexels.com/video/waves-456/",
+        download_url="https://example.com/waves.mp4", width=1080, height=1920,
+        media_type="video", keyword="arch", description="waves at the ocean",
+    )
+    for name in ("_wikimedia_image_candidates", "_pixabay_video_candidates",
+                 "_nasa_image_candidates", "_pexels_photo_candidates"):
+        monkeypatch.setattr(media_library, name, lambda _: [])
+    monkeypatch.setattr(media_library, "_pexels_video_candidates", lambda _: [wrong])
+    monkeypatch.setattr(media_library, "_download_candidate", lambda *_: pytest.fail("unrelated video"))
+
+    path, _ = asyncio.run(media_library.fetch_story_media(["exact: Delicate Arch"], tmp_path / "exact", set()))
+    assert path is None
+
+
 def test_fetch_does_not_reuse_saved_ai_image_in_same_video(tmp_path, monkeypatch):
     data_dir = tmp_path / "data"
     subject_dir = data_dir / "media" / "ai_asset_bank" / "richat-structure"

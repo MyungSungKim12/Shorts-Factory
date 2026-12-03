@@ -637,6 +637,46 @@ def test_orchestrator_ignores_unpassed_prepared_marker(tmp_path):
     assert orchestrator._load_prepared_marker(work_dir, run_id) is None
 
 
+def test_orchestrator_replaces_old_two_image_package_before_auto_upload(tmp_path, monkeypatch):
+    import hashlib
+
+    run_id = "20261203-2"
+    work = tmp_path / "work" / run_id
+    work.mkdir(parents=True)
+    (work / "topic.json").write_text(json.dumps(_topic()), encoding="utf-8")
+    script = work / "script.json"
+    script.write_text(json.dumps({"title": "old draft"}), encoding="utf-8")
+    (work / "output.mp4").write_bytes(b"old")
+    (work / "prepared.json").write_text(json.dumps({
+        "run_id": run_id, "quality_gate": {"passed": True},
+    }), encoding="utf-8")
+    (work / "produce_log.json").write_text(json.dumps({
+        "script_sha256": hashlib.sha256(script.read_bytes()).hexdigest(),
+        "actual_duration": 40, "quality_gate": {"passed": True},
+        "visual_relevance": {"opening_policy": "verified_subject"},
+        "sources": [{"provider": "curated_reserve", "media_id": str(n % 2), "duration_sec": 4}
+                    for n in range(10)],
+    }), encoding="utf-8")
+    monkeypatch.setenv("CONTENT_FORMAT", "story")
+    monkeypatch.setattr(orchestrator, "upload_decision", lambda *args: "auto")
+    monkeypatch.setattr("app.models.validate_script", lambda script, fmt: script)
+
+    async def render(*args, **kwargs):
+        (work / "output.mp4").write_bytes(b"new")
+        return {"output_file": str(work / "output.mp4")}
+
+    def uploader(*args):
+        assert (work / "output.mp4").read_bytes() == b"new"
+        return {"status": "skipped"}
+
+    monkeypatch.setattr(orchestrator, "run_producer", render)
+    monkeypatch.setattr(orchestrator, "run_uploader", uploader)
+    monkeypatch.setattr("app.agents.analyst.run_analyst", lambda *_: {})
+    result = asyncio.run(orchestrator.run_pipeline(tmp_path, "ffmpeg", run_id_override=run_id))
+    assert (work / "output.mp4").read_bytes() == b"new"
+    assert result["stages"]["producer"]["status"] == "success"
+
+
 def test_orchestrator_without_prepared_marker_uses_just_in_time_generation(
     tmp_path, monkeypatch
 ):

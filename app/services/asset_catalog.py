@@ -8,7 +8,6 @@ from pathlib import Path
 from typing import Iterable
 
 from app.services.ai_opening_library import normalize_subject_key
-from app.services.research_feedback import topic_duplicate_reason
 
 
 _CATEGORY_WEIGHT = {
@@ -31,8 +30,10 @@ _ALIAS_GENERIC_TOKENS = {
     "지하", "도시", "동굴", "터널", "광산", "시설", "유적", "구조물",
     "폐허", "폭풍", "구름", "번개", "사막", "호수", "산", "바위",
     "레이더", "성당", "계단", "거리", "지형", "장소", "고대", "거대",
+    "지하도시", "지하시설", "카타콤", "금고", "지하금고", "묘지", "지하묘지",
+    "버려진", "유령도시", "아래", "속에", "지상", "공원", "국립공원",
     "underground", "city", "cave", "mine", "ruins", "radar", "mountain",
-    "stone", "forest", "desert", "lake", "storm", "wall",
+    "stone", "forest", "desert", "lake", "storm", "wall", "catacombs", "vault", "park",
 }
 _KOREAN_PARTICLE_SUFFIXES = (
     "으로", "에서", "에게", "까지", "부터", "처럼", "보다", "하고",
@@ -140,19 +141,11 @@ def _batch_subjects(data_dir: Path) -> dict[str, dict]:
 
 
 def _candidate_duplicate(candidate: dict, avoid_subjects: Iterable[str]) -> bool:
-    payload = {
-        "topic": candidate.get("title_ko", ""),
-        "title": candidate.get("title_ko", ""),
-        "hook_angle": candidate.get("category", ""),
-        "target_keyword": candidate.get("exact_query", ""),
-        "core_question": candidate.get("title_ko", ""),
-    }
     prior_values = [str(value or "") for value in avoid_subjects]
-    if topic_duplicate_reason(payload, prior_values) is not None:
-        return True
 
     title = str(candidate.get("title_ko") or "").casefold()
     compact_title = re.sub(r"[^0-9a-z가-힣]", "", title)
+    title_tokens = {_normalize_alias_token(token) for token in re.findall(r"[0-9A-Za-z가-힣]{2,}", title)}
     subject_tokens = {
         _normalize_alias_token(token)
         for token in re.findall(
@@ -170,6 +163,9 @@ def _candidate_duplicate(candidate: dict, avoid_subjects: Iterable[str]) -> bool
             _normalize_alias_token(token)
             for token in re.findall(r"[0-9A-Za-z가-힣]{2,}", prior_folded)
         }
+        if (len(title_tokens) >= 2 and title_tokens <= prior_tokens
+                and title_tokens - _ALIAS_GENERIC_TOKENS):
+            return True
         overlap = subject_tokens & prior_tokens
         if len(overlap) >= 2 or any(
             _is_distinctive_alias_token(token) for token in overlap

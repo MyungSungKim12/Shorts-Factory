@@ -45,6 +45,8 @@ _DUPLICATE_GENERIC_TOKENS = {
     "지하", "도시", "빙하", "호수", "화산", "사막", "동굴", "터널", "거석",
     "공간", "시설", "장소", "구조", "아래", "내부", "거대", "숨겨진",
     "거대한", "가운데", "시간", "죽음", "얼음", "정체", "속에",
+    "지하도시", "지하시설", "카타콤", "금고", "지하금고", "묘지", "지하묘지",
+    "버려진", "유령도시",
 }
 
 
@@ -313,9 +315,9 @@ def topic_duplicate_reason(candidate: dict, avoid_subjects: Iterable[str]) -> st
             return f"기존 소재와 유사: {prior_text}"
         overlap = candidate_tokens & prior_tokens
         smaller = min(len(candidate_tokens), len(prior_tokens))
-        if smaller >= 3 and len(overlap) / smaller >= 0.5:
-            return f"기존 소재와 유사: {prior_text}"
         distinctive_overlap = overlap - _DUPLICATE_GENERIC_TOKENS
+        if smaller >= 3 and distinctive_overlap and len(overlap) / smaller >= 0.5:
+            return f"기존 소재와 유사: {prior_text}"
         if (
             len(overlap) >= 2
             and bool(overlap & _DUPLICATE_ANCHORS)

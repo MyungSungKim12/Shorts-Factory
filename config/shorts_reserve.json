@@ -110,5 +110,72 @@
       {"filename": "storm.jpg", "sha256": "dea0c6664bc22ff9067492398b360baeab61f072f390b0fd26632409975b8f69", "title": "Badwater Storm", "credit": "NPS", "license": "Public domain (NPS photo)", "source_url": "https://npgallery.nps.gov/AssetDetail/f3afc3de-155d-4519-3ef5-2ae1f86177f0"},
       {"filename": "uplift.jpg", "sha256": "9ddf17b42cdb31b65c9647e7704ce102e2c2e35a8a63d63c1ca22f6740b3bae2", "title": "Uplift on the salt flats", "credit": "NPS", "license": "Public domain (NPS photo)", "source_url": "https://npgallery.nps.gov/AssetDetail/f3aecfe1-155d-4519-3e1c-00046a039ffb"}
     ]
+  },
+  {
+    "id": "tactile-paving-patterns",
+    "title": "점자블록의 점과 줄이 서로 다른 이유",
+    "category": "science_mystery",
+    "subject": "tactile paving",
+    "question": "길에서 보는 점자블록의 둥근 점과 길쭉한 줄은 어떤 뜻일까요?",
+    "verified_at": "2026-12-03",
+    "tags": ["생활과학", "점자블록", "보행안전", "이상한 지구기록"],
+    "queries": ["tactile paving directional bars", "tactile paving truncated domes crosswalk", "tactile paving railway platform warning"],
+    "facts": [
+      ["둥근 돌기의 경고 표면", "발이나 흰지팡이로 감지되는 돌기가 보도 경사로와 차도의 경계를 알린다", "미국 연방도로청 교차로 설계 안내서 3.5.3절", "https://www.fhwa.dot.gov/publications/research/safety/04091/03.cfm"],
+      ["평행한 선형 돌기의 방향 안내", "길쭉한 평행 돌기는 길 찾기를 안내하며, 둥근 돌기는 승강장 가장자리 등에서 경고에 쓰인다", "미국 연방도로청 보행 접근성 설계 안내서 6장", "https://highways.dot.gov/media/287326#page=11"]
+    ],
+    "narrations": [
+      "이 점과 줄, 같은 길 표시가 아니에요.",
+      "역 바닥이나 횡단보도 앞에 울퉁불퉁한 타일이 있죠. 돌기의 모양을 보면 점과 줄로 나뉘어요.",
+      "둥근 점이 모인 곳은 주의하라는 신호예요. 발바닥이나 흰지팡이로 돌기를 느낄 수 있죠.",
+      "보도와 차도의 높이가 같아지는 곳에서는, 이 점이 인도와 차도의 경계를 알려 줘요.",
+      "기차역 승강장 가장자리에서도, 비슷한 돌기가 발밑으로 앞쪽 경계를 먼저 알려 줘요.",
+      "반면 길게 이어진 돌기는 방향을 알려 줘요. 돌기가 이어지는 쪽을 따라 이동할 수 있죠.",
+      "그래서 줄을 따라가다 점이 나오면 뜻이 달라져요. 길 안내가 아니라, 앞을 조심하라는 표시예요.",
+      "같은 색의 블록이라도 전하는 뜻은 달라요. 눈으로 보기 전에 발이나 지팡이로 읽는 바닥 표지판인 셈이에요."
+    ],
+    "media": [
+      {"filename": "singapore.jpg", "sha256": "b46fadb604687b808cf889089c4872b233efaa446ba64e8bc3cdd51afaa8762e", "title": "싱가포르 MRT의 선형·점형 유도 블록", "credit": "ProjectManhattan.", "license": "CC0 1.0", "source_url": "https://commons.wikimedia.org/wiki/File:Tactile_paving_in_a_Mass_Rapid_Transit_station_in_Singapore_-_20131105.jpg"},
+      {"filename": "newmarket.jpg", "sha256": "6bd7e07498f0aad6f80c740d13eb7f836a615f4f61c52e5d22d13c6b1841007a", "title": "뉴질랜드 뉴마켓 보도의 점형과 선형 포장", "credit": "Ingolfson", "license": "Public domain", "source_url": "https://commons.wikimedia.org/wiki/File:Tactiles_In_Newmarket_New_Zealand.jpg"},
+      {"filename": "london.jpg", "sha256": "aa48a08daa6ba5c0c12cfdf9f5c2a461157dbd2b7b7ff5ed300ec1ae8d7548e6", "title": "런던 지하철 에지웨어 로드역의 점형 포장 근접", "credit": "Philafrenzy", "license": "CC0 1.0", "source_url": "https://commons.wikimedia.org/wiki/File:Textured_paving_on_the_tube_Edgware_Road_station_14_Nov_2012.jpg"},
+      {"filename": "colchester.jpg", "sha256": "b3e268958b22f4acc1c75d6840f0b806f617b685d9ccfaa05ed5d328b8023f97", "title": "미국 콜체스터 보도 경사로의 경고 블록", "credit": "Ezekielf", "license": "CC0 1.0", "source_url": "https://commons.wikimedia.org/wiki/File:Long_gradual_sidewalk_ramp_to_tactile_paving_and_curb_cut_in_Colchester_VT.jpg"},
+      {"filename": "humen.jpg", "sha256": "93e3672676eafb63ca8a387fa30943e376f40276e148a48ea9a70a7839920fe9", "title": "중국 후먼역 승강장 가장자리의 경고 블록", "credit": "Mx. Granger", "license": "CC0 1.0", "source_url": "https://commons.wikimedia.org/wiki/File:Tactile_paving_in_China_1.jpg"},
+      {"filename": "vienna.jpg", "sha256": "370322ca626b1d59d45d759a83c7e87cc8de171743d6f14bb0edfba2e45a57d2", "title": "오스트리아 빈 한델스카이역의 방향 유도선 근접", "credit": "Tokfo", "license": "CC0 1.0", "source_url": "https://commons.wikimedia.org/wiki/File:Gvidsistemo_por_blinduloj.jpg"}
+    ]
+  },
+  {
+    "id": "railway-ballast",
+    "title": "철길 밑에 모난 돌을 까는 세 가지 이유",
+    "category": "science_mystery",
+    "subject": "railway track ballast",
+    "question": "철길 밑을 콘크리트로 덮는 대신, 왜 모난 돌을 깔아 놓을까요?",
+    "verified_at": "2026-12-03",
+    "tags": ["생활과학", "철도", "철길", "자갈", "이상한 지구기록"],
+    "queries": ["railway track ballast closeup", "railway track ballast sleepers", "railway track ballast drainage"],
+    "facts": [
+      ["하중 분산과 선로 고정", "침목은 레일로부터 받은 하중을 자갈층에 전하고, 자갈층은 하중을 지반에 분산하며 선로 움직임을 억제한다", "미국 연방철도청 선로 안전 매뉴얼 213.103절", "https://railroads.dot.gov/sites/fra.dot.gov/files/2020-07/2014-01_Track_Rail_Infrastructure.pdf#page=147"],
+      ["배수와 오염", "자갈층은 물이 빠질 수 있어야 하며 흙이나 파손된 입자가 쌓여 배수가 나빠지면 하중이 한곳에 몰릴 수 있다", "미국 연방철도청 자갈층 안전 권고문", "https://railroads.dot.gov/sites/fra.dot.gov/files/fra_net/15264/SA%202015-04%20Ballast--Final.pdf#page=2"],
+      ["침목에서 자갈층으로 이어지는 힘", "침목은 레일 위치를 유지하고 무게를 자갈층에 전달한다", "미국 연방도로청 철도 건널목 안내서", "https://highways.dot.gov/safety/hsip/xings/highway-rail-crossing-handbook-third-edition/b-appendix-components-highway-rail"]
+    ],
+    "narrations": [
+      "철길 밑 돌은 장식이 아니에요.",
+      "철길을 자세히 보면 쇠 레일 바로 밑에 가로 받침이 있어요. 그 밑과 옆은 모난 돌로 채워져 있죠.",
+      "기차가 지나가면, 바퀴의 무게가 레일을 거쳐 가로 받침인 침목으로 전해져요.",
+      "침목 아래 돌층은 그 무게를 넓게 퍼뜨려요. 힘이 지면 한곳에만 몰리지 않게 하는 바닥이에요.",
+      "돌은 침목 옆에도 쌓여 있어요. 기차가 지나갈 때 침목과 레일이 제자리에서 밀리지 않게 받쳐 주죠.",
+      "세 번째는 비가 올 때 드러나요. 물이 돌 사이 빈틈으로 지나가, 선로 주변에 오래 고이지 않게 해요.",
+      "그런데 흙이 틈을 메우면 물이 잘 빠지지 않아요. 그러면 바퀴가 누르는 힘도 한곳에 몰리기 쉬워요.",
+      "모든 철길에 이 돌을 쓰는 건 아니에요. 그래도 돌을 깐 철길에선, 돌층이 무게와 움직임과 빗물을 한 번에 다뤄요."
+    ],
+    "media": [
+      {"filename": "ballast-track.jpg", "sha256": "847c3ba4e1e0f49aa6eb87494bce415b97f093208b3e70b3062517de887100bc", "title": "선로 사이를 채운 철도 자갈층", "credit": "Easy n", "license": "Public domain", "source_url": "https://commons.wikimedia.org/wiki/File:BG_Ballast.jpg"},
+      {"filename": "ballast-close.jpg", "sha256": "dbe366c799e3b076b92a7ae9758c755efa599486ef2a40c2e6a79cf3f5c0fe84", "title": "레일·침목·자갈층이 보이는 측면", "credit": "BesigedB", "license": "Public domain", "source_url": "https://commons.wikimedia.org/wiki/File:Rails.and.ballast.bb.jpg"},
+      {"filename": "sleepers.jpg", "sha256": "ff3876219af8356a3f5c902628504feb19d564464c14ffa1da2e1e2ed8502420", "title": "설치 중인 콘크리트 침목과 자갈층", "credit": "Easy n", "license": "Public domain", "source_url": "https://commons.wikimedia.org/wiki/File:Concrete_sleepers.JPG"},
+      {"filename": "curve.jpg", "sha256": "dbc6484775811572983023e77645f4faece9f082d90b6bcc1342ddd81f757f41", "title": "곡선 구간 아래의 넓은 자갈층", "credit": "Ingolfson", "license": "Public domain", "source_url": "https://commons.wikimedia.org/wiki/File:Curvy_Rail_Curve_Old_Avondale_Station.jpg"},
+      {"filename": "rail-crossing.jpg", "sha256": "5acf79222d36648825b545c94f90238f3233fcf593b602a950446404303d1b5d", "title": "스웨덴 그뢰퇴의 교차 레일과 침목 사이 자갈", "credit": "W.carter", "license": "Public domain", "source_url": "https://commons.wikimedia.org/wiki/File:Common_railroad_crossing.jpg"},
+      {"filename": "west-line.jpg", "sha256": "801766e2560ea123c57a9d61a683c66571ddd74b6213b4565da9c4c6d7231e31", "title": "뉴질랜드 오네훙아 지선 옆으로 이어진 자갈층", "credit": "Ingolfson", "license": "Public domain", "source_url": "https://commons.wikimedia.org/wiki/File:Onehunga_Branch_Line_Running_West_I.jpg"},
+      {"filename": "mud.jpg", "sha256": "cf0b65c78fbdd171a8b9022c823e4c4bff20a21850ffcd85fc553f34b603de13", "title": "진흙이 침목과 자갈 사이로 올라온 사례", "credit": "まも", "license": "Public domain", "source_url": "https://commons.wikimedia.org/wiki/File:Railway_track_Mud_eruption.JPG"},
+      {"filename": "rail-signals.jpg", "sha256": "9b98bcd49b3239e6f7c57609f806f66d50165aadac495db0acd538b8d721cf9b", "title": "오클랜드 복선의 레일 아래 자갈층", "credit": "Ingolfson", "license": "Public domain", "source_url": "https://commons.wikimedia.org/wiki/File:Rail_Signals_On_Duplicated_Western_Line.jpg"}
+    ]
   }
 ]

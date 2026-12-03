@@ -15,6 +15,7 @@ from app.services.asset_catalog import (
 )
 from app.services.ai_opening_library import normalize_subject_key
 from app.services.research_feedback import build_research_feedback, topic_duplicate_reason
+from app.services.story_rejections import rejected_story_keys, story_keys
 from app.services.web_search import search_ranking_topics
 
 
@@ -24,6 +25,11 @@ class GroundingUnavailable(RuntimeError):
     def __init__(self, message: str, *, daily_quota: bool) -> None:
         super().__init__(message)
         self.daily_quota = daily_quota
+
+
+def is_story_prompt_example(topic: dict) -> bool:
+    title = " ".join(str(topic.get("topic") or "").split())
+    return title in {"익숙한 대상에서 보는 뜻밖의 디테일", "<실제 대상과 구체적 질문>"}
 
 
 def _is_daily_quota_error(error: Exception) -> bool:
@@ -180,11 +186,14 @@ def run_researcher(
         rank_asset_backed_candidates(
             data_dir,
             avoid_subjects=performance_feedback.get("avoid_subjects") or [],
-            limit=20,
+            limit=40,
         )
         if selected == "story"
         else []
     )
+    cooling = rejected_story_keys(data_dir) if selected == "story" else set()
+    asset_candidates = [candidate for candidate in asset_candidates if
+                        candidate.get("subject_key") not in cooling][:20]
 
     if run_id is None:
         run_id = datetime.now().strftime("%Y%m%d")
@@ -237,7 +246,7 @@ def run_researcher(
     def _reject_story_duplicate(payload: dict) -> bool:
         if selected != "story":
             return False
-        return topic_duplicate_reason(
+        return is_story_prompt_example(payload) or bool(story_keys(payload) & cooling) or topic_duplicate_reason(
             payload,
             performance_feedback.get("avoid_subjects") or [],
         ) is not None
@@ -245,6 +254,10 @@ def run_researcher(
     def _validate_candidate(raw_topic: dict, *, allow_stock: bool = False) -> dict:
         candidate = validate_topic(raw_topic, selected)
         if selected == "story":
+            if is_story_prompt_example(candidate):
+                raise ValueError("프롬프트 예시 문구를 실제 소재명으로 사용할 수 없습니다")
+            if story_keys(candidate) & cooling:
+                raise ValueError("최근 제작이 막힌 소재 — 다른 대상 필요")
             if asset_candidates and not allow_stock:
                 if not topic_matches_asset_candidate(candidate, asset_candidates):
                     raise ValueError(
@@ -259,7 +272,7 @@ def run_researcher(
         return candidate
 
     def _model_memory_topic() -> dict:
-        max_attempts = max(2, len(asset_candidates)) if asset_candidates else 3
+        max_attempts = min(3, max(2, len(asset_candidates))) if asset_candidates else 3
         retry_context = dict(context)
         remaining_candidates = list(asset_candidates)
         rejected: list[str] = []
@@ -585,6 +598,7 @@ def _story_researcher_prompt(context: dict, grounded: bool = True) -> str:
 - 총점 24점 이상을 목표로 한다. 모든 후보가 24점 미만이어도 추가 호출하거나 회차를 중단하지 말고, 그중 최고점 후보를 반드시 선택한다.
 - 최종 JSON의 interest_score에는 최고 후보의 실제 합계를 기록한다.
 - selection_reason에는 첫 장면의 단서와 시청자가 궁금해할 반전을 한 문장으로 적는다.
+- 생활 설계는 첫 화면의 이상한 디테일, 그 단서를 확인하는 근접 장면, 작동이나 답을 보여 주는 장면이 모두 실제로 가능한 후보를 우선한다.
 
 [바로 탈락]
 - 단순히 색이 다른 이유, 이름의 유래, 평범한 지형 형성 과정만 설명하는 소재
@@ -604,12 +618,12 @@ def _story_researcher_prompt(context: dict, grounded: bool = True) -> str:
 {verification}
 - 각 facts 항목에 claim, value, 실제 기관명 source, 직접 확인 가능한 source_url을 기록한다.
 - 검색을 사용했으면 verification_method는 grounded_search다.
-- visual_plan에는 스토리 비트별 구체적인 영어 검색어를 2~3개 쓴다.
+- visual_plan에는 오프닝·단서·답에 서로 다른 구체적인 영어 검색어를 각각 2~3개 쓴다. 같은 사진의 확대는 다른 화면이 아니다.
 
 [JSON만 출력 — 아래 문구는 형식 예시이며 소재로 복사하지 않는다]
 {{
   "format": "story",
-  "topic": "익숙한 대상에서 보는 뜻밖의 디테일",
+  "topic": "<실제 대상과 구체적 질문>",
   "category": "science_mystery",
   "hook_angle": "첫 화면에서 시청자가 알아볼 구체적인 단서",
   "target_keyword": "verified subject name",
