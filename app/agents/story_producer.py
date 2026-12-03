@@ -33,6 +33,7 @@ from app.services.process_runner import run_checked
 from app.services.shorts_reserve import load_reserve_media
 from app.services.temp_cleanup import mark_temp_owner
 from app.services.tts import TTSResult, synthesize
+from app.services import shorts_chirp
 from app.services.visual_relevance import ensure_visual_identity, story_scene_queries
 from app.services.vertex_video import generate_opening_video
 
@@ -455,17 +456,60 @@ def _prepare_narration(
     *,
     ssml: str | None = None,
     local_only: bool = False,
+    cloud=None,
+    local_rate: float | None = None,
 ):
     """Create one exact narration; retry with local Supertonic if audio repeats."""
-    for provider in (("supertonic",) if local_only else (None, "supertonic")):
-        result = synthesize(text, raw_output, provider=provider, ssml=ssml)
+    for provider in ((None,) if cloud else (("supertonic",) if local_only else (None, "supertonic"))):
+        opts = {"local_rate": local_rate} if local_rate is not None else {}
+        if cloud:
+            result = cloud(text, raw_output)
+        else:
+            result = synthesize(text, raw_output, provider=provider, ssml=ssml, **opts)
         _trim_narration(raw_output, wav_output, ffmpeg_path)
         duration = _duration(wav_output, ffmpeg_path)
         if _narration_duration_is_plausible(text, duration):
             return result, duration
-        retry = " → Supertonic 재생성" if provider is None else ""
+        retry = " → Supertonic 재생성" if provider is None and not cloud else ""
         safe_print(f"  ⚠️ 반복 발화 의심 음성 폐기: {duration:.2f}초, {result.provider}{retry}")
     raise RuntimeError("반복 발화로 의심되는 비정상 길이의 음성이 재생성 후에도 남았습니다")
+
+
+def _prepare_story_track(data_dir, directory, jobs, ffmpeg_path, *, local_only):
+    """Never splice two different voices into a single video's narration."""
+    tempo = story_playback_tempo()
+    try:
+        local_rate = float(os.getenv("SHORTS_LOCAL_NATIVE_RATE", ""))
+    except ValueError:
+        local_rate = None
+
+    def build(cloud=None, force_local=False):
+        track = {}
+        for key, text in jobs.items():
+            suffix = str(key).zfill(2) if isinstance(key, int) else key
+            raw = directory / f"narration-{suffix}-raw.mp3"
+            wav = directory / f"narration-{suffix}.wav"
+            options = {"cloud": cloud} if cloud else {}
+            if local_rate is not None and not cloud:
+                options["local_rate"] = local_rate
+            result, duration = _prepare_narration(
+                text, raw, wav, ffmpeg_path, ssml=_tts_ssml(text),
+                local_only=local_only or force_local, **options,
+            )
+            track[key] = wav, result, duration
+        return track
+
+    cloud = None if local_only else shorts_chirp.start_batch(data_dir, list(jobs.values()))
+    if cloud is not None:
+        try:
+            return build(cloud=cloud), tempo
+        except (OSError, RuntimeError, ValueError) as exc:
+            safe_print(f"  ⚠️ 쇼츠 Chirp 음성 중단 ({type(exc).__name__}) — 전체 로컬 음성 재생성")
+            return build(force_local=True), tempo
+    # If cloud was explicitly configured yet unavailable, do not fall into a
+    # different hosted provider chosen by a legacy, shared setting.
+    force_local = bool(os.getenv("SHORTS_CHIRP_VOICE", "").strip())
+    return build(force_local=force_local), tempo
 
 
 def _scene_duration(
@@ -1268,52 +1312,25 @@ async def run_story_producer(
             opening_evidence = opening_source_evidence(identity, first_metadata)
             if first_media is None or not opening_evidence:
                 raise OpeningSourceRejected()
-        tts_results = []
-        narration_files = {}
-        scene_tts_results = {}
-        scene_durations = {}
-        audio_durations = {}
-
-        safe_print("  → 설정된 여성 스토리 나레이션 생성 중...")
-        for scene in scenes:
-            narration_raw = tmp_path / f"narration-{scene['n']:02d}-raw.mp3"
-            narration = tmp_path / f"narration-{scene['n']:02d}.wav"
-            narration_text = _tts_text(scene["narration"])
-            result, audio_duration = _prepare_narration(
-                narration_text,
-                narration_raw,
-                narration,
-                ffmpeg_path,
-                ssml=_tts_ssml(narration_text),
-                local_only=bool(reserve_media),
-            )
-            tts_results.append(result)
-            scene_tts_results[scene["n"]] = result
-            narration_files[scene["n"]] = narration
-            audio_durations[scene["n"]] = audio_duration
-            scene_durations[scene["n"]] = _scene_duration(
-                float(scene["duration_sec"]), audio_duration
-            )
-
         cta_plan = build_story_cta_plan(script)
         cta_text = cta_plan["text"]
+        jobs = {scene["n"]: _tts_text(scene["narration"]) for scene in scenes}
+        if cta_plan["append"]:
+            jobs["cta"] = _tts_text(cta_text)
+        safe_print("  → 설정된 여성 스토리 나레이션 생성 중...")
+        track, audio_tempo = _prepare_story_track(
+            Path(data_dir), tmp_path, jobs, ffmpeg_path, local_only=bool(reserve_media),
+        )
+        tts_results = [result for _, result, _ in track.values()]
+        narration_files = {key: track[key][0] for key in jobs if isinstance(key, int)}
+        scene_tts_results = {key: track[key][1] for key in narration_files}
+        audio_durations = {}
+        scene_durations = {}
         cta_result = None
         cta_narration = None
         cta_audio_duration = 0.0
-        if cta_plan["append"]:
-            cta_raw = tmp_path / "narration-cta-raw.mp3"
-            cta_narration = tmp_path / "narration-cta.wav"
-            cta_result, cta_audio_duration = _prepare_narration(
-                _tts_text(cta_text),
-                cta_raw,
-                cta_narration,
-                ffmpeg_path,
-                ssml=_tts_ssml(cta_text),
-                local_only=bool(reserve_media),
-            )
-            tts_results.append(cta_result)
-
-        audio_tempo = story_playback_tempo()
+        if "cta" in track:
+            cta_narration, cta_result, cta_audio_duration = track["cta"]
         safe_print(f"  → 스토리 목표 발화 속도 적용: {audio_tempo:.3f}배")
         post_tempo_adjustments = _retime_story_narrations(
             None,

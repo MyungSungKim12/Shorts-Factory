@@ -213,6 +213,9 @@ ssh -i "D:\ms\ssh-key-2026-07-10.key" ubuntu@168.107.15.146 "df -h / | tail -1; 
 | `FFMPEG_PATH` | `/usr/bin/ffmpeg` (서버) |
 | `SUBTITLE_FONT` | `Jua` (주아체) |
 | `TTS_SPEAKING_RATE` | TTS 요청 속도. Chirp 3 HD는 공급자 제한으로 1.0 사용 |
+| `SHORTS_LOCAL_NATIVE_RATE` | 쇼츠의 로컬 합성 속도. `TTS_SPEED`와 같게 두면 후처리 배속 변환을 하지 않는다. 롱폼과 랭킹에는 적용하지 않는다. |
+| `SHORTS_CHIRP_VOICE` / `SHORTS_CHIRP_QUOTA_PROJECT` | 둘 다 비우면 쇼츠 Chirp 요청 없음. 결제와 ADC 사용 권한을 별도 확인한 뒤 `ko-KR-Chirp3-HD-Aoede` 또는 `ko-KR-Chirp3-HD-Leda`와 전용 할당량 프로젝트를 명시한다. 호출 또는 음성 유효성 검사 실패 시 전체 내레이션을 로컬로 생성한다. |
+| `SHORTS_CHIRP_CHAR_LIMIT` | Chirp 사용 시 최근 31일간 이 앱의 합성 시도 문자 한도(기본 60,000, 최대 100,000). 요청 전 본문·CTA 전체를 데이터 디렉터리의 SQLite 장부에 예약하며 다른 앱의 사용량이나 실제 청구액은 제어하지 않는다. |
 | `NARRATION_TARGET_LUFS` | 제목·본문·CTA 나레이션 정규화 목표(기본 -16 LUFS) |
 | `CHANNEL_NAME` | 오프닝 브랜딩 (비우면 생략, 현재 비어있음) |
 | `UPLOAD_PRIVACY` | `public` |

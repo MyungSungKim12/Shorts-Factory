@@ -161,6 +161,8 @@ def synthesize(
     output_path: Path,
     provider: str | None = None,
     ssml: str | None = None,
+    *,
+    local_rate: float | None = None,
 ) -> TTSResult:
     """음성을 합성하고 실제 사용된 공급자를 반환한다."""
     selected = (provider or os.getenv("TTS_PROVIDER", "supertonic")).strip().lower()
@@ -213,6 +215,8 @@ def synthesize(
             local_speed = 1.2
         if not 0.8 <= local_speed <= 1.5:
             local_speed = 1.2
+        if local_rate is not None and 0.8 <= local_rate <= 1.5:
+            local_speed = local_rate
         _synthesize_supertonic(text, output_path, local_voice, local_speed)
         return TTSResult(
             output_path, "supertonic", local_voice, local_speed
