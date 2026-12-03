@@ -15,6 +15,21 @@ def test_photo_and_video_keep_fixed_framing():
         assert "zoompan" not in left
 
 
+def test_photo_extends_one_prepared_frame_without_reprocessing_for_cut_duration(tmp_path, monkeypatch):
+    from app.agents import story_producer
+
+    for preserve in (False, True):
+        commands = []
+        monkeypatch.setattr(story_producer, "_run_ffmpeg", commands.append)
+        monkeypatch.setattr(story_producer, "_average_content_luma", lambda *a: 65)
+        story_producer._encode_visual(tmp_path / "still.jpg", tmp_path / "out.mp4",
+                                      4, "ffmpeg", preserve_full=preserve)
+        options = commands[0]
+        assert options[options.index("-t") + 1] == "0.1"
+        assert options.index("-t") < options.index("-i")
+        assert "trim=end_frame=1,tpad=stop_mode=clone" in " ".join(options)
+
+
 @pytest.mark.parametrize(("candidate", "prior"), [
     ("오르비에토 지하도시", "쿠버페디 지하도시"),
     ("파리 카타콤", "이집트 지하, 수천만 동물 미라의 거대 카타콤"),

@@ -622,19 +622,22 @@ def visual_filter(
     overlay = ",drawbox=color=black@0.35:t=fill" if darken else ""
     tone = ",eq=brightness=0.06:gamma=1.15" if brighten else ""
     pad = ",pad=1080:1920:0:260:black"
-    if preserve_full and str(media_file).lower().endswith((".jpg", ".jpeg", ".png", ".webp")):
+    still = str(media_file).lower().endswith((".jpg", ".jpeg", ".png", ".webp"))
+    # Keep one prepared frame; the short source window gives overlay its timestamps.
+    hold = f",trim=end_frame=1,tpad=stop_mode=clone:stop_duration={duration:.3f}" if still else ""
+    if preserve_full and still:
         return (
             "[0:v]split=2[bgsrc][fgsrc];"
             "[bgsrc]scale=1080:1330:force_original_aspect_ratio=increase,"
             "crop=1080:1330,boxblur=luma_radius=28:luma_power=2[bg];"
             "[fgsrc]scale=1080:1330:force_original_aspect_ratio=decrease[fg];"
             "[bg][fg]overlay=(W-w)/2:(H-h)/2,"
-            f"fps=30{overlay}{tone}{pad},setsar=1,format=yuv420p[vout]"
+            f"fps=30{overlay}{tone}{pad},setsar=1,format=yuv420p{hold}[vout]"
         )
     return (
         "scale=1080:1330:force_original_aspect_ratio=increase,"
         f"crop=1080:1330,fps=30{overlay}{tone}{pad},"
-        "setsar=1,format=yuv420p"
+        f"setsar=1,format=yuv420p{hold}"
     )
 
 
@@ -833,7 +836,7 @@ def _encode_visual(
     def build_command(*, brighten: bool) -> list[str]:
         cmd = [ffmpeg_path]
         if is_image:
-            cmd += ["-loop", "1", "-i", str(media)]
+            cmd += ["-loop", "1", "-framerate", "30", "-t", "0.1", "-i", str(media)]
         else:
             cmd += ["-stream_loop", "-1", "-i", str(media)]
         cmd += ["-an"]
