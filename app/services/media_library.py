@@ -4,11 +4,17 @@ import os
 import html
 import re
 import shutil
+import time
 from dataclasses import dataclass
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 import requests
+
+from app.console import safe_print
+from app.services.registered_media import approved_license, canonical_cc_url, find_registered, public_url
 
 
 DEFAULT_MAX_VIDEO_BYTES = 80 * 1024 * 1024
@@ -49,6 +55,8 @@ _INDIRECT_SUBJECT = re.compile(
 _RESERVE_HOSTS = frozenset({
     "commons.wikimedia.org", "nps.gov", "usgs.gov",
 })
+_WIKI_VIDEO_AGENT = "ShortsFactory/1.1 (https://github.com/MyungSungKim12/Shorts-Factory)"
+_commons_video_retry_at = 0.0
 
 
 class MediaTooLarge(requests.RequestException):
@@ -78,6 +86,7 @@ class MediaCandidate:
     attribution: str = ""
     description: str = ""
     alternate_download_url: str = ""
+    license_url: str = ""
 
     @property
     def unique_id(self) -> str:
@@ -117,7 +126,7 @@ def exact_source_matches(source: dict) -> bool:
     query = source.get("keyword")
     if source.get("provider") == "curated_reserve":
         return opening_source_evidence({"exact_queries": [query]}, source) == "curated_reserve"
-    if source.get("provider") != "wikimedia_image":
+    if source.get("provider") not in {"wikimedia_image", "wikimedia_video"}:
         return False
     media_id = source.get("media_id")
     if not isinstance(query, str) or not isinstance(media_id, str):
@@ -230,6 +239,17 @@ def opening_source_evidence(identity: dict, source: dict) -> str | None:
     description = str(source.get("subject_evidence") or "")
     license_name = str(source.get("license") or "").strip()
 
+    if provider == "registered_media":
+        return "registered_exact" if (
+            source.get("opening_verified") is True and public_url(source.get("source_url", ""))
+            and approved_license(license_name, source.get("license_url", ""))
+            and any(
+                isinstance(value, str)
+                and [w for w in _opening_words(value) if w not in _OPENING_CONNECTORS] == anchor
+                for value in source.get("verified_subjects", [])
+            )
+        ) else None
+
     if provider == "curated_reserve":
         if (
             source.get("verified_subject") is True
@@ -246,7 +266,7 @@ def opening_source_evidence(identity: dict, source: dict) -> str | None:
     if description and _shows_different_subject(anchor, _opening_words(description)):
         return None
 
-    if provider == "wikimedia_image":
+    if provider in {"wikimedia_image", "wikimedia_video"}:
         if host != "commons.wikimedia.org" or not path.startswith("/wiki/File:"):
             return None
         filename = path.removeprefix("/wiki/").replace("_", " ")
@@ -333,15 +353,18 @@ def _best_variant(variants: list[dict], url_key: str) -> dict | None:
     )
 
 
-def _pexels_video_candidates(keyword: str) -> list[MediaCandidate]:
+def _pexels_video_candidates(keyword: str, *, portrait: bool = True) -> list[MediaCandidate]:
     api_key = os.getenv("PEXELS_API_KEY", "").strip()
     if not api_key:
         return []
     try:
+        params = {"query": keyword, "per_page": 8}
+        if portrait:
+            params["orientation"] = "portrait"
         response = requests.get(
-            "https://api.pexels.com/videos/search",
+            "https://api.pexels.com/v1/videos/search",
             headers={"Authorization": api_key},
-            params={"query": keyword, "per_page": 8, "orientation": "portrait"},
+            params=params,
             timeout=15,
         )
         response.raise_for_status()
@@ -359,11 +382,21 @@ def _pexels_video_candidates(keyword: str) -> list[MediaCandidate]:
                 height=int(variant.get("height", video.get("height", 0))),
                 media_type="video",
                 keyword=keyword,
+                license="Pexels License",
+                license_url="https://www.pexels.com/license/",
+                attribution=str((video.get("user") or {}).get("name") or "Pexels"),
                 description=str(video.get("url") or ""),
             ))
         return candidates
-    except (requests.RequestException, ValueError, TypeError):
+    except (requests.RequestException, ValueError, TypeError) as exc:
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+        safe_print(f"  · Pexels 영상 검색 오류: {status or type(exc).__name__}")
         return []
+
+
+def _pexels_wide_video_candidates(keyword: str) -> list[MediaCandidate]:
+    return [candidate for candidate in _pexels_video_candidates(keyword, portrait=False)
+            if candidate.width >= candidate.height]
 
 
 def _pixabay_video_candidates(keyword: str) -> list[MediaCandidate]:
@@ -502,6 +535,93 @@ def _wikimedia_image_candidates(keyword: str) -> list[MediaCandidate]:
         return []
 
 
+def _pause_commons_video(response) -> None:
+    global _commons_video_retry_at
+    raw = response.headers.get("Retry-After", "") if response is not None else ""
+    try:
+        delay = int(raw)
+    except ValueError:
+        try:
+            delay = (parsedate_to_datetime(raw) - datetime.now(timezone.utc)).total_seconds()
+        except (TypeError, ValueError):
+            delay = 60
+    _commons_video_retry_at = max(_commons_video_retry_at, time.monotonic() + max(60, delay))
+
+
+def _commons_download_url(value: str, suffix: str) -> str:
+    raw = urlsplit(value)
+    clean = raw._replace(query="", fragment="").geturl()
+    if (public_url(clean) and raw.hostname == "upload.wikimedia.org"
+            and raw.path.startswith("/wikipedia/commons/") and raw.path.lower().endswith(suffix)):
+        return clean
+    return ""
+
+
+def _wikimedia_video_candidates(keyword: str) -> list[MediaCandidate]:
+    """Prefer a size-appropriate Commons derivative with verified license metadata."""
+    if time.monotonic() < _commons_video_retry_at:
+        return []
+    try:
+        response = requests.get(
+            "https://commons.wikimedia.org/w/api.php", params={
+                "action": "query", "generator": "search",
+                "gsrsearch": f"{keyword} filetype:video", "gsrnamespace": 6,
+                "gsrlimit": 10, "prop": "videoinfo|info", "inprop": "url",
+                "viprop": "url|size|mime|extmetadata|derivatives", "format": "json",
+            }, headers={"User-Agent": _WIKI_VIDEO_AGENT},
+            timeout=12,
+        )
+        response.raise_for_status()
+        pages = (response.json().get("query") or {}).get("pages", {})
+    except (requests.RequestException, ValueError, TypeError) as exc:
+        upstream = getattr(exc, "response", None)
+        status = getattr(upstream, "status_code", None)
+        if status == 429:
+            _pause_commons_video(upstream)
+        safe_print(f"  · Commons 영상 검색 오류: {status or type(exc).__name__}")
+        return []
+    candidates = []
+    extensions = {"video/webm": ".webm", "video/ogg": ".ogv", "application/ogg": ".ogv"}
+    for page in pages.values():
+        try:
+            info = page["videoinfo"][0]
+            metadata = info.get("extmetadata") or {}
+            def field(name):
+                return _plain_text((metadata.get(name) or {}).get("value", ""))
+            title = page.get("title", "")
+            source = page.get("canonicalurl") or page.get("fullurl") or ""
+            suffix = extensions.get(info.get("mime"))
+            download = _commons_download_url(info.get("url") or "", suffix) if suffix else ""
+            license_name = field("LicenseShortName")
+            license_url = canonical_cc_url(field("LicenseUrl"))
+            author = field("Artist") or field("Credit")
+            width, height = int(info["width"]), int(info["height"])
+            derivative = []
+            for row in info.get("derivatives") or []:
+                w, h = int(row.get("width") or 0), int(row.get("height") or 0)
+                src = _commons_download_url(row.get("src") or "", ".webm")
+                if row.get("transcodekey") and src and min(w, h) >= 360 and max(w, h) <= 1280:
+                    derivative.append((w * h, w, h, src))
+            if derivative:
+                _, width, height, download = max(derivative)
+            elif int(info.get("size") or 0) > media_limit("video"):
+                continue
+            if not (download and public_url(source) and urlsplit(source).hostname == "commons.wikimedia.org"
+                    and unquote(urlsplit(source).path).removeprefix("/wiki/").replace("_", " ").casefold()
+                    == title.replace("_", " ").casefold()
+                    and author and approved_license(license_name, license_url)
+                    and min(width, height) >= 300):
+                continue
+            candidates.append(MediaCandidate(
+                "wikimedia_video", title, source, download, width, height, "video", keyword,
+                license=license_name, license_url=license_url, attribution=author,
+                description=f"{title} {field('ImageDescription')}".strip(),
+            ))
+        except (AttributeError, IndexError, KeyError, ValueError, TypeError):
+            continue
+    return candidates
+
+
 def _nasa_image_candidates(keyword: str) -> list[MediaCandidate]:
     """NASA Images에서 공개 지구관측·탐사 이미지를 키 없이 검색한다."""
     if not _enabled(os.getenv("NASA_MEDIA_ENABLED", "false")):
@@ -571,8 +691,9 @@ def media_limit(media_type: str) -> int:
 
 def _download_candidate(candidate: MediaCandidate, output: Path) -> int:
     headers = (
-        {"User-Agent": "ShortsFactory/1.0 (local sample generator)"}
-        if candidate.provider in {"wikimedia_image", "nasa_image"} else None
+        {"User-Agent": (_WIKI_VIDEO_AGENT if candidate.provider == "wikimedia_video"
+                        else "ShortsFactory/1.0 (local sample generator)")}
+        if candidate.provider in {"wikimedia_image", "wikimedia_video", "nasa_image"} else None
     )
     connect_timeout = _positive_env_int("MEDIA_CONNECT_TIMEOUT_SEC", 10)
     read_timeout = _positive_env_int("MEDIA_READ_TIMEOUT_SEC", 30)
@@ -629,11 +750,16 @@ def _is_usable_download(path: Path) -> bool:
     try:
         if not path.is_file() or path.stat().st_size <= 1024:
             return False
-        header = path.read_bytes()[:12]
+        with path.open("rb") as media:
+            header = media.read(12)
     except OSError:
         return False
     if path.suffix.lower() == ".mp4":
         return len(header) >= 8 and header[4:8] == b"ftyp"
+    if path.suffix.lower() == ".webm":
+        return header.startswith(b"\x1a\x45\xdf\xa3")
+    if path.suffix.lower() == ".ogv":
+        return header.startswith(b"OggS")
     if path.suffix.lower() in {".jpg", ".jpeg"}:
         return header.startswith(b"\xff\xd8")
     return True
@@ -705,6 +831,7 @@ async def fetch_story_media(
     used_ids: set[str],
     *,
     opening_identity: dict | None = None,
+    data_dir: Path | None = None,
 ) -> tuple[Path | None, dict]:
     """검색어 순서를 지키며 무료 소스를 내려받고 출처 메타데이터를 반환한다."""
     clean_keywords = list(dict.fromkeys(value.strip() for value in keywords if value.strip()))
@@ -712,6 +839,22 @@ async def fetch_story_media(
     for keyword_index, raw_keyword in enumerate(clean_keywords):
         exact = raw_keyword.lower().startswith("exact:")
         keyword = raw_keyword.split(":", 1)[1].strip() if exact else raw_keyword
+        registered = find_registered(
+            Path(data_dir) if data_dir is not None else Path(os.getenv("DATA_DIR", "./data")), keyword, used_ids,
+            exact_subject=_canonical_opening_subject(opening_identity) if opening_identity is not None else "",
+        )
+        if registered is not None:
+            path, asset = registered
+            record = {
+                "provider": "registered_media", "media_id": asset["asset_id"], "source_url": asset["source_url"],
+                "keyword": keyword, "width": asset["width"], "height": asset["height"], "kind": asset["kind"],
+                "asset_title": asset["title"], "attribution": asset["credit"], "license": asset["license"],
+                "license_url": asset["license_url"], "opening_verified": asset["opening"],
+                "verified_subjects": asset["subjects"], "fallback": keyword_index > 0,
+            }
+            if opening_identity is None or opening_source_evidence(opening_identity, record):
+                used_ids.add(f"registered_media:{asset['asset_id']}")
+                return path, record
         if not exact and opening_identity is None:
             saved = _matching_saved_ai_image(keyword, used_ids)
             if saved is not None:
@@ -727,11 +870,17 @@ async def fetch_story_media(
                     rejected_candidates=rejected_candidates,
                 )
                 return output, metadata
-        providers = (
-            (_wikimedia_image_candidates,) if exact else ()
+        commons_video = (
+            (_wikimedia_video_candidates,) if _enabled(os.getenv("SHORTS_COMMONS_VIDEO_ENABLED", "true")) else ()
+        )
+        stock_video = (_pexels_video_candidates, _pixabay_video_candidates)
+        primary = (
+            commons_video + (_wikimedia_image_candidates,) + stock_video
+            if exact else stock_video + commons_video
+        )
+        providers = primary + (
+            (_pexels_wide_video_candidates,) if _enabled(os.getenv("SHORTS_PEXELS_WIDE_ENABLED", "true")) else ()
         ) + (
-            _pexels_video_candidates,
-            _pixabay_video_candidates,
             _nasa_image_candidates,
             _pexels_photo_candidates,
         )
@@ -745,7 +894,13 @@ async def fetch_story_media(
                         continue
                 elif (
                     exact
-                    and candidate.provider == "wikimedia_image"
+                    and candidate.provider in {"wikimedia_image", "wikimedia_video"}
+                    and not exact_candidate_matches(keyword, candidate)
+                ):
+                    rejected_candidates += 1
+                    continue
+                elif (
+                    (collect is _pexels_wide_video_candidates or candidate.provider == "wikimedia_video")
                     and not exact_candidate_matches(keyword, candidate)
                 ):
                     rejected_candidates += 1
@@ -756,12 +911,22 @@ async def fetch_story_media(
                 ):
                     rejected_candidates += 1
                     continue
-                suffix = ".mp4" if candidate.media_type == "video" else ".jpg"
+                suffix = (
+                    Path(urlsplit(candidate.download_url).path).suffix.lower()
+                    if candidate.provider == "wikimedia_video" else
+                    ".mp4" if candidate.media_type == "video" else ".jpg"
+                )
                 output = Path(f"{output_stem}{suffix}")
                 try:
                     downloaded = _download_candidate(candidate, output)
                 except MediaTooLarge:
                     rejected_candidates += 1
+                    continue
+                except requests.HTTPError as exc:
+                    if candidate.provider == "wikimedia_video" and getattr(exc.response, "status_code", None) == 429:
+                        _pause_commons_video(exc.response)
+                        safe_print("  · Commons 영상 다운로드 제한 — 다른 무료 출처로 전환")
+                        break
                     continue
                 except (requests.RequestException, OSError):
                     continue
@@ -784,11 +949,13 @@ async def fetch_story_media(
                 }
                 if candidate.license:
                     metadata["license"] = candidate.license
+                if candidate.license_url:
+                    metadata["license_url"] = candidate.license_url
                 if candidate.attribution:
                     metadata["attribution"] = candidate.attribution
                 if candidate.description:
                     metadata["subject_evidence"] = candidate.description
-                if exact and candidate.provider == "wikimedia_image":
+                if exact and candidate.provider in {"wikimedia_image", "wikimedia_video"}:
                     metadata["exact_match"] = opening_identity is None or exact_candidate_matches(
                         keyword, candidate,
                     )

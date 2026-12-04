@@ -32,6 +32,7 @@ output.mp4를 YouTube Data API v3로 업로드한다. 메타데이터를 정확�
    - privacyStatus: {privacy} — 초기엔 "public", 테스트 중엔 "unlisted"
    - 실제 사용된 Vertex Veo 오프닝은 containsSyntheticMedia=true
    - Wikimedia 소스는 자료명·저작자·라이선스·원본 URL을 설명란에 중복 없이 추가
+   - Wikimedia 실제 영상·검증 등록 자료는 라이선스 링크(해당 시)와 화면용 편집 사실을 필수로 표기한다. 누락된 신규 권리 정보가 있으면 해당 업로드를 중단한다.
 4. 응답의 video_id를 DB에 기록. 실패 시 HTTP 에러 코드별 대응:
    - 401/403 → token 갱신 시도 1회 후 실패 보고
    - quotaExceeded → 내일로 이월 기록

@@ -130,8 +130,9 @@ def test_strict_story_rejects_unverified_first_shot_before_synthesizing(tmp_path
         "ai_media": None, "strategy": "stock_only",
     })
 
-    async def unrelated(*args, opening_identity):
+    async def unrelated(*args, opening_identity, data_dir):
         assert opening_identity == _visual_identity()
+        assert data_dir == tmp_path
         return tmp_path / "desert.jpg", {
             "provider": "pexels_image", "media_id": "321",
             "source_url": "https://www.pexels.com/photo/sandy-desert-321/",

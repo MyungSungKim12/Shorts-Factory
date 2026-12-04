@@ -31,7 +31,9 @@ from app.services.media_probe import shorts_max_duration
 from app.services.narration_tempo import story_playback_tempo
 from app.services.process_runner import run_checked
 from app.services.shorts_reserve import load_reserve_media
-from app.services.shorts_visual_quality import require_visual_quality
+from app.services.shorts_visual_quality import (
+    PREFERRED_SHORTS_SOURCE_GOAL, require_visual_quality, source_diversity_summary,
+)
 from app.services.temp_cleanup import mark_temp_owner
 from app.services.tts import TTSResult, synthesize
 from app.services import shorts_chirp
@@ -625,6 +627,12 @@ def visual_filter(
     still = str(media_file).lower().endswith((".jpg", ".jpeg", ".png", ".webp"))
     # Keep one prepared frame; the short source window gives overlay its timestamps.
     hold = f",trim=end_frame=1,tpad=stop_mode=clone:stop_duration={duration:.3f}" if still else ""
+    if preserve_full and not still:
+        return (
+            "scale=1080:1330:force_original_aspect_ratio=decrease:force_divisible_by=2,"
+            f"pad=1080:1330:(ow-iw)/2:(oh-ih)/2:black,fps=30{overlay}{tone}{pad},"
+            "setsar=1,format=yuv420p"
+        )
     if preserve_full and still:
         return (
             "[0:v]split=2[bgsrc][fgsrc];"
@@ -764,26 +772,48 @@ def _source_metadata(media: Path, metadata: dict) -> dict:
     return {**metadata, "kind": kind, "content_sha256": digest}
 
 
-async def _collect_story_visuals(scenes, scene_queries, tmp_path, first_media, first_metadata, used_ids):
-    """Download shot-specific material once, before generating speech or frames."""
-    by_scene = {}
+async def _collect_story_visuals(scenes, scene_queries, tmp_path, first_media, first_metadata, used_ids, *, data_dir=None):
+    """Find evidence for each beat before spending searches on more angles."""
+    by_scene = {scene["n"]: [] for scene in scenes}
+    seen_digests = set()
     if first_media is not None and first_metadata.get("media_id"):
         used_ids.add(f"{first_metadata['provider']}:{first_metadata['media_id']}")
+    if first_media is not None:
+        source = _source_metadata(first_media, first_metadata)
+        by_scene[scenes[0]["n"]].append((first_media, source))
+        seen_digests.add(source["content_sha256"])
+
+    async def add_source(scene_index, number, queries, attempt):
+        if not queries:
+            return
+        options = {"data_dir": data_dir} if data_dir is not None else {}
+        media, metadata = await fetch_story_media(
+            queries[:3], tmp_path / f"media-{scene_index:02d}-{attempt}", used_ids, **options,
+        )
+        if media is not None:
+            source = _source_metadata(media, metadata)
+            digest = source["content_sha256"]
+            if digest not in seen_digests:
+                by_scene[number].append((media, source))
+                seen_digests.add(digest)
+
     for scene_index, scene in enumerate(scenes):
         number = scene["n"]
-        choices = []
-        if scene_index == 0 and first_media is not None:
-            choices.append((first_media, _source_metadata(first_media, first_metadata)))
+        if not by_scene[number]:
+            await add_source(scene_index, number, scene_queries.get(number, scene.get("visuals", [])), 0)
+
+    # A second pass is bounded at one request per beat. Fill missing beats
+    # before gathering additional angles for already-covered narration.
+    priority = sorted(enumerate(scenes), key=lambda item: bool(by_scene[item[1]["n"]]))
+    for scene_index, scene in priority:
+        if len(seen_digests) >= PREFERRED_SHORTS_SOURCE_GOAL:
+            break
+        number = scene["n"]
+        if by_scene[number] and len(_scene_shots(scene)) < 2:
+            continue
         queries = scene_queries.get(number, scene.get("visuals", []))
-        shot_count = min(2, len(_scene_shots(scene)))
-        for index in range(len(choices), shot_count):
-            rotated = queries[index:] + queries[:index]
-            media, metadata = await fetch_story_media(
-                rotated[:3], tmp_path / f"media-{scene_index:02d}-{index}", used_ids
-            )
-            if media is not None:
-                choices.append((media, _source_metadata(media, metadata)))
-        by_scene[number] = choices
+        if len(queries) > 1:
+            await add_source(scene_index, number, queries[1:] + queries[:1], 1)
     return by_scene
 
 
@@ -866,6 +896,16 @@ def _encode_visual(
     if average_luma is not None and average_luma < 40.0:
         _run_ffmpeg(build_command(brighten=True))
         _average_content_luma(output, ffmpeg_path)
+
+
+def _preserve_composition(metadata: dict) -> bool:
+    try:
+        return (
+            metadata.get("provider") in PRESERVE_FULL_IMAGE_PROVIDERS
+            or int(metadata.get("width") or 0) > int(metadata.get("height") or 0) > 0
+        )
+    except (ValueError, TypeError):
+        return metadata.get("provider") in PRESERVE_FULL_IMAGE_PROVIDERS
 
 
 def _average_content_luma(path: Path, ffmpeg_path: str) -> float | None:
@@ -1348,13 +1388,14 @@ async def run_story_producer(
                 tmp_path / "verified-opening",
                 used_ids,
                 opening_identity=identity,
+                data_dir=Path(data_dir),
             )
             opening_evidence = opening_source_evidence(identity, first_metadata)
             if first_media is None or not opening_evidence:
                 raise OpeningSourceRejected()
         prepared_reserve = [(media, _source_metadata(media, metadata)) for media, metadata in reserve_media]
         visual_choices = {} if prepared_reserve else await _collect_story_visuals(
-            scenes, scene_queries, tmp_path, first_media, first_metadata, used_ids
+            scenes, scene_queries, tmp_path, first_media, first_metadata, used_ids, data_dir=Path(data_dir),
         )
         try:
             max_ai_duration = float(os.getenv("VEO_OPENING_MAX_SEC", "3.0"))
@@ -1458,7 +1499,7 @@ async def run_story_producer(
                         clip,
                         rest_duration,
                         ffmpeg_path,
-                        preserve_full=metadata.get("provider") in PRESERVE_FULL_IMAGE_PROVIDERS,
+                        preserve_full=_preserve_composition(metadata),
                         motion_index=global_shot_n - 1,
                     )
                     visual_clips.append(clip)
@@ -1487,7 +1528,7 @@ async def run_story_producer(
                 cta_visual,
                 cta_audio_duration,
                 ffmpeg_path,
-                preserve_full=last_metadata.get("provider") in PRESERVE_FULL_IMAGE_PROVIDERS,
+                preserve_full=_preserve_composition(last_metadata),
                 darken=True,
             )
             cta_video = tmp_path / "scene-cta.mp4"
@@ -1588,6 +1629,7 @@ async def run_story_producer(
         "sources": sources,
         "visual_relevance": {
             **build_visual_relevance(identity, sources, scene_queries),
+            "source_diversity": source_diversity_summary(sources, story_timing["total_duration"]),
             "source_manifest_version": 1,
             "opening_strategy": opening_source["strategy"],
             **({"opening_policy": "verified_subject"} if strict_opening else {}),

@@ -416,6 +416,23 @@ ssh -i "D:\ms\ssh-key-2026-07-10.key" ubuntu@168.107.15.146 "cd shorts-factory-b
 
 본문 25초 이상 쇼츠는 고유 원본 4개 이상, 사진별 본문 점유율 최대 25%, 두 원본 교대 반복 없음이 기준이다. 이 검사를 내레이션 생성 전과 실제 합성 시간, 업로드 직전에 적용한다. 예비 카드도 동일 기준이라 사진 두 장만 있는 예전 예비 카드는 더 이상 선택되지 않는다. 유효한 예비 카드가 없으면 최근 실패 대상으로 기록한 뒤 새 후보를 한 번만 더 시도한다.
 
+## 쇼츠 무료 소스 확장
+
+검색 후보에는 Commons 실제 WebM/OGV와 Pexels의 가로 영상이 포함된다. Commons에서 공식 경량 파일을 제공하면 먼저 사용하고 요청이 제한되면 정해진 시간 동안 이 경로를 쉰다. Pexels는 세로 결과를 먼저 사용하며, 가로 결과는 엄격한 검색어 일치 조건을 통과한 후보에 한해 원본 구도를 보존한다. 운영 중 각각 `SHORTS_COMMONS_VIDEO_ENABLED=false`, `SHORTS_PEXELS_WIDE_ENABLED=false`로 검색 확장을 끌 수 있다. 신규 유료 미디어 호출은 추가하지 않는다.
+
+운영자가 원본을 직접 확인한 사진이나 영상을 서버에 전송한 뒤 프로젝트 루트에서 등록한다. 이 명령은 URL을 다운로드하지 않으며 영상 생성·업로드도 하지 않는다. 변형 가능 여부, 파일 단위 권리 및 해당 장면에 나오는 대상을 직접 확인한다. 원본 출처를 확인할 수 없는 영상은 등록하지 않는다.
+
+```bash
+venv/bin/python scripts/register_shorts_media.py /tmp/reviewed-ballast.webm \
+  --title 'Railway ballast tamper' --subject 'railway ballast' --keyword 'ballast tamping' \
+  --source 'https://commons.wikimedia.org/wiki/File:F.E.C._A.A.F._Ballast_Tamper-Regulator.webm' \
+  --credit 'Bote Rail' --license 'CC BY 3.0' --license-url 'https://creativecommons.org/licenses/by/3.0/'
+```
+
+`--subject`에는 피사체의 한국어/영어 이름을 반복 지정할 수 있고, `--keyword`에는 본문에서 이 장면이 설명해 줄 내용을 등록한다. 실제 대상 자체를 직접 보여주는 경우만 `--opening`을 추가한다. 이 옵션은 자동 오프닝의 기존 검증 조건을 면제하지 않는다. 파일과 권리 기록은 `data/media/registered/`에 저장되어 일반 회차 정리 대상에 포함하지 않는다. Commons 영상과 등록 자료는 저작자·원본·라이선스·편집 여부를 업로드 설명에 남긴다.
+
+첫 연동 확인(2026-12-04): 운영 키의 검색 요청으로 철길 자갈, 점자블록, 전자레인지 문을 비교했다. `ballast tamper`는 Commons 영상 37건, `tactile paving`은 3건, `microwave oven metal mesh`는 0건이었다. 확장 Pexels 검색은 모두 결과가 늘었으나 무관한 검색 결과도 많아서 넓은 검색의 결과 건수를 품질 기준으로 사용하지 않는다.
+
 ## 원복
 
 분석 기능을 중지할 때는 crontab에서 `scripts/collect_performance.py` 행 하나만 제거한다. 분석 테이블은 기존 `videos` 테이블과 분리되어 있으므로 자동 제작·업로드 설정이나 작업 파일을 복원할 필요가 없다. 분석 토큰을 폐기하려면 서버와 로컬의 `credentials/analytics_token.json`만 삭제하고 Google 계정의 앱 접근 권한을 취소한다.

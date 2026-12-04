@@ -72,10 +72,45 @@ def _description_with_wikimedia_credits(
 ) -> str:
     """Append public media attribution once per source URL."""
     base = str(description or "").rstrip()
+    sources = list(sources or [])
+    required, required_keys, required_urls = [], set(), set()
+    from app.services.registered_media import approved_license, public_url
+    for raw in sources:
+        if not isinstance(raw, dict):
+            continue
+        pexels = raw.get("provider") == "pexels_video" and raw.get("license") == "Pexels License"
+        if not pexels and raw.get("provider") not in {"registered_media", "wikimedia_video"}:
+            continue
+        url = str(raw.get("source_url") or "").strip()
+        title = str(raw.get("asset_title") or ("Pexels 영상" if pexels else _public_wikimedia_title(raw.get("media_id")))).strip()
+        author = str(raw.get("attribution") or "").strip()
+        title, author = (re.sub(r"[\x00-\x1f<>]", " ", value).strip() for value in (title, author))
+        name = str(raw.get("license") or "").strip()
+        license_url = str(raw.get("license_url") or "").strip()
+        valid_license = (
+            license_url == "https://www.pexels.com/license/" and url.startswith(("https://www.pexels.com/", "https://pexels.com/"))
+            if pexels else approved_license(name, license_url)
+        )
+        if not (public_url(url) and author and title and valid_license):
+            raise ValueError("영상 출처 또는 라이선스 표기가 불완전합니다")
+        key = (url, title, author, name, license_url)
+        if key not in required_keys:
+            required.append(f"- {title} — {author} / {name} (발췌·화면용 편집)\n  {url}" +
+                            (f"\n  {license_url}" if license_url else ""))
+            required_urls.add(url)
+            required_keys.add(key)
+    mandatory = "자료 출처 (검증 영상·사진)\n" + "\n".join(required) if required else ""
+    left = max_length - len(mandatory.encode("utf-8")) - (2 if mandatory else 0)
+    if left < 0:
+        raise ValueError("영상 출처 표기가 설명란 한도를 초과합니다")
+    if mandatory:
+        base = base.encode("utf-8")[:left].decode("utf-8", "ignore").rstrip()
+    if mandatory:
+        base = f"{base}\n\n{mandatory}" if base else mandatory
     credits: list[str] = []
     nasa_credits: list[str] = []
     reserve_credits: list[str] = []
-    seen_urls: set[str] = set()
+    seen_urls: set[str] = set(required_urls)
 
     for raw in sources or []:
         if not isinstance(raw, dict):
@@ -124,7 +159,7 @@ def _description_with_wikimedia_credits(
             candidate_sections.append("자료 출처 (사전 검증 자료)\n" + "\n".join(curated))
         section = "\n\n".join(candidate_sections)
         combined = f"{base}\n\n{section}" if base else section
-        if len(combined) > max_length:
+        if len(combined.encode("utf-8")) > max_length:
             continue
         if provider == "wikimedia_image":
             credits.append(credit)
@@ -151,7 +186,7 @@ def _public_wikimedia_title(media_id: object) -> str:
     """공개 설명에서는 Commons의 기술 접두사와 이미지 확장자를 숨긴다."""
     title = re.sub(r"^File:\s*", "", str(media_id or ""), flags=re.IGNORECASE)
     title = re.sub(
-        r"\.(?:jpe?g|png|webp|gif|tiff?)$",
+        r"\.(?:jpe?g|png|webp|gif|tiff?|webm|ogv|mp4)$",
         "",
         title,
         flags=re.IGNORECASE,
@@ -261,8 +296,6 @@ def run_uploader(data_dir: Path, date_str: str) -> dict:
             channel_cfg = json.loads(cfg_file.read_text(encoding="utf-8"))
 
         # 6. 업로드 실행
-        youtube = _get_youtube_client()
-
         description = _description_with_hashtags(
             script.get("description", ""),
             script.get("tags", []),
@@ -271,6 +304,7 @@ def run_uploader(data_dir: Path, date_str: str) -> dict:
             description,
             produce.get("sources", []),
         )
+        youtube = _get_youtube_client()
         body = {
             "snippet": {
                 "title": title,

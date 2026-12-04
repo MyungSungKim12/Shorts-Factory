@@ -1,3 +1,4 @@
+import asyncio
 import json
 from datetime import datetime, timedelta
 
@@ -48,6 +49,66 @@ def _shots(ids, seconds=5):
         {"provider": "curated_reserve", "media_id": key, "kind": "image", "duration_sec": seconds}
         for key in ids
     ]
+
+
+def test_story_finds_one_source_for_each_beat_before_extras(tmp_path, monkeypatch):
+    from app.agents import story_producer as producer
+
+    scenes = [{"n": n, "role": "context", "duration_sec": 8}
+              for n in range(1, 9)]
+    queries = {n: [f"beat-{n}", f"alternate-{n}"] for n in range(1, 9)}
+    opening = tmp_path / "opening.jpg"
+    opening.write_bytes(b"opening")
+    calls = []
+
+    async def fetch(words, path, used):
+        calls.append(words[0])
+        path = path.with_suffix(".jpg")
+        path.write_bytes(words[0].encode())
+        return path, {"provider": "test", "media_id": words[0]}
+
+    monkeypatch.setattr(producer, "fetch_story_media", fetch)
+    choices = asyncio.run(producer._collect_story_visuals(
+        scenes, queries, tmp_path, opening, {"provider": "test", "media_id": "opening"}, set(),
+    ))
+    assert calls == [f"beat-{n}" for n in range(2, 9)]
+    assert len({metadata["content_sha256"] for rows in choices.values() for _, metadata in rows}) == 8
+
+
+def test_story_tries_related_alternates_when_below_preferred_count(tmp_path, monkeypatch):
+    from app.agents import story_producer as producer
+
+    scenes = [{"n": n, "role": "context", "duration_sec": 8}
+              for n in range(1, 9)]
+    queries = {n: [f"beat-{n}", f"alternate-{n}"] for n in range(1, 9)}
+    attempts = []
+
+    async def fetch(words, path, used):
+        name = words[0]
+        attempts.append(name)
+        if name in {"beat-5", "beat-6", "beat-7", "beat-8", "alternate-7", "alternate-8"}:
+            return None, {}
+        path = path.with_suffix(".jpg")
+        path.write_bytes(name.encode())
+        return path, {"provider": "test", "media_id": name}
+
+    monkeypatch.setattr(producer, "fetch_story_media", fetch)
+    found = asyncio.run(producer._collect_story_visuals(
+        scenes, queries, tmp_path, None, {}, set(),
+    ))
+    assert attempts[:8] == [f"beat-{n}" for n in range(1, 9)]
+    assert attempts[8:12] == [f"alternate-{n}" for n in range(5, 9)]
+    assert len({metadata["media_id"] for rows in found.values() for _, metadata in rows}) == 8
+
+
+def test_four_originals_can_pass_but_do_not_meet_the_40_second_target():
+    from app.services.shorts_visual_quality import source_diversity_summary, visual_quality_failures
+
+    assert visual_quality_failures(_shots("ABCD", seconds=10), 40) == []
+    assert source_diversity_summary(_shots("ABCD", seconds=10), 43) == {
+        "unique_sources": 4, "preferred_min": 6, "preferred_max": 8, "preferred_met": False,
+    }
+    assert source_diversity_summary(_shots("ABCDEF", seconds=7), 45)["preferred_met"] is True
 
 
 def test_distinct_sources_instead_of_counting_encoded_cuts():

@@ -9,6 +9,12 @@ from app.services import media_library
 from app.services.media_library import MediaCandidate, choose_candidate, exact_candidate_matches
 
 
+@pytest.fixture(autouse=True)
+def no_extra_live_providers(monkeypatch):
+    monkeypatch.setenv("SHORTS_COMMONS_VIDEO_ENABLED", "false")
+    monkeypatch.setenv("SHORTS_PEXELS_WIDE_ENABLED", "false")
+
+
 def candidate(media_id, width, height, provider="pexels_video", media_type="video", keyword="desert lake"):
     return MediaCandidate(
         provider=provider,
